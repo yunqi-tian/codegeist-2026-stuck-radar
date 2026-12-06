@@ -1,0 +1,175 @@
+# Stuck Radar — Forge app manifest
+#
+# Codegeist 2026 entry. Category: Apps for Software Teams.
+# Bonus targets: Best Teamwork Graph integration (primary), Best Agents, Best MCP.
+#
+# NOTE: `app.id` below is a placeholder. It is replaced automatically when the
+# app is registered with `forge register` / `forge create` after `forge login`.
+# Do not invent a real app id; the first logged-in deploy assigns one.
+modules:
+  jira:projectPage:
+    - key: stuck-radar-dashboard
+      resource: dashboard
+      resolver:
+        function: resolver
+      render: native
+      title: Stuck Radar
+  jira:issuePanel:
+    - key: stuck-radar-issue-panel
+      resource: panel
+      resolver:
+        function: resolver
+      render: native
+      title: Why stuck?
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  macro:
+    - key: stuck-radar-macro
+      resource: digest
+      resolver:
+        function: resolver
+      render: native
+      title: Stuck Radar digest
+  confluence:globalPage:
+    - key: stuck-radar-digest-page
+      resource: digest
+      resolver:
+        function: resolver
+      render: native
+      title: Stuck Radar Digest
+      route: stuck-radar-digest
+  scheduledTrigger:
+    - key: stuck-radar-weekly-digest
+      function: digestTrigger
+      interval: week
+  rovo:agent:
+    - key: stuck-radar-agent
+      name: Stuck Radar
+      description: Finds blocked, stale, and orphaned Jira work and explains why it is
+        stuck.
+      prompt: resource:agent-prompt;prompt.md
+      conversationStarters:
+        - What is stuck in this project?
+        - Why is this issue blocked?
+        - Draft this week's stuck digest
+      actions:
+        - list-stuck-issues
+        - explain-issue
+        - suggest-next-step
+        - generate-digest
+  rovo:mcp:
+    - key: stuck-radar-mcp
+      name: Stuck Radar MCP
+      tools:
+        - list-stuck-issues
+        - explain-issue
+        - suggest-next-step
+        - generate-digest
+  action:
+    - key: list-stuck-issues
+      name: List stuck issues
+      function: listStuckIssues
+      actionVerb: GET
+      description: >
+        Lists the most stuck Jira issues in a project, ranked by a deterministic
+        0-100 Stuck Score (staleness, blockers, orphaned owner, missing spec
+        link, overdue). Use it for "what is stuck in project X" or "show me the
+        most stuck work". Read-only.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: The Jira project key, for example PROJ.
+        maxResults:
+          title: Maximum results
+          type: string
+          required: false
+          description: Maximum number of stuck issues to return (default 10, max 25).
+    - key: explain-issue
+      name: Explain why an issue is stuck
+      function: explainIssue
+      actionVerb: GET
+      description: >
+        Explains why one Jira issue is stuck: its Stuck Score breakdown, its
+        blockers, linked Confluence pages, and Teamwork Graph context about the
+        people around it. Use it for "why is PROJ-123 blocked" or "why is this
+        issue stuck". Read-only.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key, for example PROJ-123.
+    - key: suggest-next-step
+      name: Suggest the next step for a stuck issue
+      function: suggestNextStep
+      actionVerb: GET
+      description: >
+        Suggests one next step to unstick a Jira issue, chosen deterministically
+        from its score breakdown: chase a blocker, assign an owner, post a
+        status update, link the spec, or re-plan the due date. Returns the
+        suggested comment text.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key, for example PROJ-123.
+    - key: generate-digest
+      name: Generate the weekly stuck digest
+      function: generateDigest
+      actionVerb: GET
+      description: >
+        Drafts this week's Stuck Digest for a project: the top stuck issues with
+        scores, reasons, owners, and suggested next steps, as text. Returns the
+        draft text only; it does not create or update a Confluence page.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: The Jira project key, for example PROJ.
+  function:
+    - key: resolver
+      handler: resolvers.handler
+    - key: digestTrigger
+      handler: digest.runWeeklyDigest
+    - key: listStuckIssues
+      handler: actions.listStuckIssues
+    - key: explainIssue
+      handler: actions.explainIssue
+    - key: suggestNextStep
+      handler: actions.suggestNextStep
+    - key: generateDigest
+      handler: actions.generateDigest
+resources:
+  - key: dashboard
+    path: src/frontend/dashboard.jsx
+  - key: panel
+    path: src/frontend/panel.jsx
+  - key: digest
+    path: src/frontend/digest.jsx
+  - key: agent-prompt
+    path: prompts
+permissions:
+  scopes:
+    - search:confluence
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - read:confluence-content.summary
+    - read:confluence-space.summary
+    - write:confluence-content
+    - storage:app
+    - read:graph:issue:jira
+    - read:graph:issue-status:jira
+    - read:graph:issue-comment:jira
+    - read:graph:user:atlassian
+    - read:graph:team:atlassian
+    - read:graph:goal:atlassian
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/cd2aa5b7-e34c-4864-9a5f-37301b50d12d
