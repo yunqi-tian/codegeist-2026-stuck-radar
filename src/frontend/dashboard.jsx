@@ -75,6 +75,12 @@ const App = () => {
       const result = await invoke('getDashboardData', { projectKey: key || '' });
       setData(result);
       if (result && result.projects) setProjects(result.projects);
+      if (result && result.fallback) {
+        setProjectKey(result.projectKey);
+        setNotice({ appearance: 'information', text: result.fallbackNote });
+      } else if (result && result.emptyNote) {
+        setNotice({ appearance: 'warning', text: result.emptyNote });
+      }
       if (result && result.settings) {
         setSettingsForm({
           spaceKey: result.settings.spaceKey || '',
@@ -234,7 +240,7 @@ const App = () => {
       />
       <Textfield
         label="Digest projects (comma-separated project keys)"
-        placeholder="For example: PROJ, TEAM"
+        placeholder="For example: MOBL, TEAM"
         value={settingsForm.projectKeys}
         onChange={(e) => setSettingsForm((f) => ({ ...f, projectKeys: e.target.value }))}
       />

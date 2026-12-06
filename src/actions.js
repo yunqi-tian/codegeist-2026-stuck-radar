@@ -5,7 +5,7 @@
 // facts. Every handler returns { error } instead of throwing, so the agent can
 // tell the user what went wrong in plain language.
 
-import { fetchStuckIssues, fetchIssueAnalysis } from './jira.js';
+import { fetchIssueAnalysis, resolveProjectWithStuckWork } from './jira.js';
 import { buildDigest } from './digest-content.js';
 import { getGraphContextForIssue } from './teamwork-graph.js';
 import { getSettings } from './settings.js';
@@ -32,17 +32,30 @@ function serializeRow({ issue, result }) {
 
 export async function listStuckIssues(payload) {
   try {
-    const projectKey = requiredKey(payload, 'projectKey');
-    if (!projectKey) return { error: 'Give me a project key, for example PROJ.' };
+    const requestedKey = requiredKey(payload, 'projectKey');
     const max = Math.min(25, Math.max(1, parseInt(payload && payload.maxResults, 10) || 10));
     const settings = await getSettings();
-    const ranked = await fetchStuckIssues(projectKey, settings);
-    return {
-      projectKey,
+    const resolved = await resolveProjectWithStuckWork(requestedKey, settings);
+    const ranked = resolved.ranked;
+    if (!resolved.projectKey) {
+      return { error: 'No project with stuck work was found. Give me a project key, for example MOBL.' };
+    }
+    const result = {
+      projectKey: resolved.projectKey,
       stuckCount: ranked.length,
       minScore: settings.minScore,
       issues: ranked.slice(0, max).map(serializeRow),
     };
+    if (resolved.fallback) {
+      result.requestedProjectKey = requestedKey || null;
+      result.fallbackNote =
+        resolved.fallback.reason === 'no-key-given'
+          ? `No project key was given, so I used ${resolved.projectKey} (${resolved.fallback.name}), the first project with stuck work.`
+          : `${requestedKey} has no issues, so I used ${resolved.projectKey} (${resolved.fallback.name}), the first project with stuck work.`;
+    } else if (resolved.healthy) {
+      result.note = `${resolved.projectKey} has no stuck issues at or above score ${settings.minScore} right now.`;
+    }
+    return result;
   } catch (e) {
     return { error: `Could not list stuck issues: ${String((e && e.message) || e)}` };
   }
@@ -51,7 +64,7 @@ export async function listStuckIssues(payload) {
 export async function explainIssue(payload) {
   try {
     const issueKey = requiredKey(payload, 'issueKey');
-    if (!issueKey) return { error: 'Give me an issue key, for example PROJ-123.' };
+    if (!issueKey) return { error: 'Give me an issue key, for example TEAM-123.' };
     const settings = await getSettings();
     const { issue, result } = await fetchIssueAnalysis(issueKey, settings);
     const cloudId = (payload && payload.context && payload.context.cloudId) || null;
@@ -90,7 +103,7 @@ export async function explainIssue(payload) {
 export async function suggestNextStep(payload) {
   try {
     const issueKey = requiredKey(payload, 'issueKey');
-    if (!issueKey) return { error: 'Give me an issue key, for example PROJ-123.' };
+    if (!issueKey) return { error: 'Give me an issue key, for example TEAM-123.' };
     const settings = await getSettings();
     const { issue, result } = await fetchIssueAnalysis(issueKey, settings);
     return {
@@ -109,22 +122,34 @@ export async function suggestNextStep(payload) {
 
 export async function generateDigest(payload) {
   try {
-    const projectKey = requiredKey(payload, 'projectKey');
-    if (!projectKey) return { error: 'Give me a project key, for example PROJ.' };
+    const requestedKey = requiredKey(payload, 'projectKey');
     const settings = await getSettings();
-    const ranked = await fetchStuckIssues(projectKey, settings);
+    const resolved = await resolveProjectWithStuckWork(requestedKey, settings);
+    if (!resolved.projectKey) {
+      return { error: 'No project with stuck work was found. Give me a project key, for example MOBL.' };
+    }
+    const projectKey = resolved.projectKey;
+    const ranked = resolved.ranked;
     const digest = buildDigest({
       projectKey,
       generatedAt: new Date().toISOString(),
       ranked,
       minScore: settings.minScore,
     });
-    return {
+    const result = {
       projectKey,
       stuckCount: ranked.length,
       digestText: digest.text,
       note: 'Draft only — this action does not create a Confluence page. The Stuck Radar dashboard or the weekly scheduled trigger publishes the digest page.',
     };
+    if (resolved.fallback) {
+      result.requestedProjectKey = requestedKey || null;
+      result.fallbackNote =
+        resolved.fallback.reason === 'no-key-given'
+          ? `No project key was given, so I drafted the digest for ${projectKey} (${resolved.fallback.name}), the first project with stuck work.`
+          : `${requestedKey} has no issues, so I drafted the digest for ${projectKey} (${resolved.fallback.name}), the first project with stuck work.`;
+    }
+    return result;
   } catch (e) {
     return { error: `Could not draft the digest: ${String((e && e.message) || e)}` };
   }

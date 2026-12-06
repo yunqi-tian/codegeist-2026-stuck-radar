@@ -78,8 +78,8 @@ modules:
         projectKey:
           title: Project key
           type: string
-          required: true
-          description: The Jira project key, for example PROJ.
+          required: false
+          description: The Jira project key, for example MOBL. Leave empty to use the first project with stuck work.
         maxResults:
           title: Maximum results
           type: string
@@ -92,14 +92,14 @@ modules:
       description: >
         Explains why one Jira issue is stuck: its Stuck Score breakdown, its
         blockers, linked Confluence pages, and Teamwork Graph context about the
-        people around it. Use it for "why is PROJ-123 blocked" or "why is this
+        people around it. Use it for "why is TEAM-123 blocked" or "why is this
         issue stuck". Read-only.
       inputs:
         issueKey:
           title: Issue key
           type: string
           required: true
-          description: The Jira issue key, for example PROJ-123.
+          description: The Jira issue key, for example TEAM-123.
     - key: suggest-next-step
       name: Suggest the next step for a stuck issue
       function: suggestNextStep
@@ -114,7 +114,7 @@ modules:
           title: Issue key
           type: string
           required: true
-          description: The Jira issue key, for example PROJ-123.
+          description: The Jira issue key, for example TEAM-123.
     - key: generate-digest
       name: Generate the weekly stuck digest
       function: generateDigest
@@ -127,8 +127,8 @@ modules:
         projectKey:
           title: Project key
           type: string
-          required: true
-          description: The Jira project key, for example PROJ.
+          required: false
+          description: The Jira project key, for example MOBL. Leave empty to use the first project with stuck work.
   function:
     - key: resolver
       handler: resolvers.handler

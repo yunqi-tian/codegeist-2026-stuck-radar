@@ -20,10 +20,10 @@
   "private": true,
   "scripts": {
     "lint": "forge lint",
-    "test": "node --test tests/scoring.test.js tests/digest.test.js",
+    "test": "node --test tests/scoring.test.js tests/digest.test.js tests/fallback.test.js",
     "validate:ui": "esbuild src/frontend/dashboard.jsx src/frontend/panel.jsx src/frontend/digest.jsx --bundle --platform=browser --format=esm --outdir=/tmp/stuck-radar-ui-check --log-level=error",
     "validate:manifest": "node scripts/validate-manifest.mjs",
-    "validate:backend": "esbuild src/resolvers.js src/actions.js src/digest.js src/jira.js src/confluence.js src/teamwork-graph.js src/settings.js --bundle --platform=node --format=esm --outdir=/tmp/stuck-radar-backend-check --log-level=error"
+    "validate:backend": "esbuild src/resolvers.js src/actions.js src/digest.js src/jira.js src/confluence.js src/teamwork-graph.js src/settings.js src/project-picker.js --bundle --platform=node --format=esm --outdir=/tmp/stuck-radar-backend-check --log-level=error"
   },
   "type": "module",
   "version": "1.0.0"

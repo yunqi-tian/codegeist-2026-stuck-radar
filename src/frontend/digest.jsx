@@ -84,6 +84,11 @@ const App = () => {
           <Text>{notice.text}</Text>
         </SectionMessage>
       )}
+      {data.fallbackNote && (
+        <SectionMessage appearance="information">
+          <Text>{data.fallbackNote}</Text>
+        </SectionMessage>
+      )}
 
       {!data.configured ? (
         <SectionMessage appearance="information">

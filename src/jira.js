@@ -6,6 +6,7 @@
 
 import api, { route } from '@forge/api';
 import { normalizeIssue, attachLinkedPages, scoreIssue, buildNextStep, DEFAULT_SETTINGS } from './scoring.js';
+import { findFirstProjectWithStuckIssues as findFallbackPure, resolveProjectWithStuckWork as resolvePure } from './project-picker.js';
 
 const SEARCH_FIELDS = [
   'summary', 'status', 'assignee', 'reporter', 'updated', 'created',
@@ -124,6 +125,38 @@ export async function fetchStuckIssues(projectKey, settings = DEFAULT_SETTINGS, 
   return scored
     .filter(({ result }) => result.score >= minScore)
     .sort((a, b) => b.result.score - a.result.score || b.result.daysStale - a.result.daysStale);
+}
+
+/** Does a project have any issues at all? False when the project does not exist or is empty. Never throws. */
+export async function projectHasIssues(projectKey, useApp = false) {
+  try {
+    const issues = await searchIssues(`project = ${projectKey}`, 1, useApp);
+    return Array.isArray(issues) && issues.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** First project with stuck work (see src/project-picker.js). Never throws. */
+export async function findFirstProjectWithStuckIssues(settings, useApp = false) {
+  return findFallbackPure(settings, {
+    listProjects: () => listProjects(useApp),
+    fetchStuckIssues: (key, s) => fetchStuckIssues(key, s, useApp),
+  });
+}
+
+/**
+ * Resolve the project to report on (see src/project-picker.js): the
+ * requested key when it has stuck work, the first project with stuck work
+ * when the requested key has no issues at all or no key was given, and the
+ * requested key itself when it exists but is healthy.
+ */
+export async function resolveProjectWithStuckWork(requestedKey, settings, useApp = false) {
+  return resolvePure(requestedKey, settings, {
+    fetchStuckIssues: (key, s) => fetchStuckIssues(key, s, useApp),
+    projectHasIssues: (key) => projectHasIssues(key, useApp),
+    listProjects: () => listProjects(useApp),
+  });
 }
 
 /** Full analysis of one issue: score breakdown, blockers, linked pages, next step. */

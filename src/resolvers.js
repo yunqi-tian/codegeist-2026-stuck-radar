@@ -2,14 +2,12 @@
 // Confluence surfaces via Forge Bridge `invoke`). All reads run as the user,
 // so every row is permission-filtered for the person looking at it.
 
-import Resolver from '@forge/resolver';
-import { fetchStuckIssues, fetchIssueAnalysis, postComment, listProjects } from './jira.js';
+import { makeResolver } from '@forge/resolver';
+import { fetchIssueAnalysis, postComment, listProjects, resolveProjectWithStuckWork } from './jira.js';
 import { listSpaces } from './confluence.js';
 import { getGraphContextForIssue } from './teamwork-graph.js';
 import { getSettings, saveSettings, getLastDigest } from './settings.js';
 import { generateDigestForProject } from './digest.js';
-
-const resolver = new Resolver();
 
 function serializeRow({ issue, result }) {
   return {
@@ -30,119 +28,153 @@ function serializeRow({ issue, result }) {
   };
 }
 
-resolver.define('getDashboardData', async ({ payload }) => {
-  const projectKey = String((payload && payload.projectKey) || '').trim().toUpperCase();
-  const settings = await getSettings();
-  const projects = await listProjects();
-  if (!projectKey) {
-    return { projectKey: null, projects, settings, ranked: [], counts: { total: 0, critical: 0, stuck: 0, atRisk: 0 } };
-  }
-  const ranked = await fetchStuckIssues(projectKey, settings);
-  return {
-    projectKey,
-    projects,
-    settings,
-    ranked: ranked.map(serializeRow),
-    counts: {
-      total: ranked.length,
-      critical: ranked.filter(({ result }) => result.severity === 'Critical').length,
-      stuck: ranked.filter(({ result }) => result.severity === 'Stuck').length,
-      atRisk: ranked.filter(({ result }) => result.severity === 'At risk').length,
-    },
-    generatedAt: new Date().toISOString(),
-  };
-});
+// makeResolver (named export) instead of constructing Resolver from the
+// default import: see the note on the import above. The handler is a plain
+// async function; each key below is one `invoke()` entry point.
+export const handler = makeResolver({
+  getDashboardData: async ({ payload }) => {
+    const requestedKey = String((payload && payload.projectKey) || '').trim().toUpperCase();
+    const settings = await getSettings();
+    const projects = await listProjects();
+    const emptyCounts = { total: 0, critical: 0, stuck: 0, atRisk: 0 };
+    if (!requestedKey) {
+      return { projectKey: null, projects, settings, ranked: [], counts: emptyCounts };
+    }
+    const resolved = await resolveProjectWithStuckWork(requestedKey, settings);
+    const ranked = resolved.ranked;
+    const result = {
+      projectKey: resolved.projectKey || requestedKey,
+      projects,
+      settings,
+      ranked: ranked.map(serializeRow),
+      counts: {
+        total: ranked.length,
+        critical: ranked.filter(({ result }) => result.severity === 'Critical').length,
+        stuck: ranked.filter(({ result }) => result.severity === 'Stuck').length,
+        atRisk: ranked.filter(({ result }) => result.severity === 'At risk').length,
+      },
+      generatedAt: new Date().toISOString(),
+    };
+    if (resolved.fallback) {
+      result.fallback = resolved.fallback;
+      result.fallbackNote = `${requestedKey} has no issues, so this dashboard is showing ${resolved.projectKey} (${resolved.fallback.name}), the first project with stuck work.`;
+    } else if (resolved.healthy) {
+      result.healthy = true;
+    } else if (resolved.empty) {
+      result.emptyNote = `${requestedKey} has no issues, and no other project with stuck work was found.`;
+    }
+    return result;
+},
 
-resolver.define('getIssuePanelData', async ({ payload, context }) => {
-  const issueKey = String((payload && payload.issueKey) || '').trim().toUpperCase();
-  if (!issueKey) return { error: 'No issue key was provided.' };
-  const settings = await getSettings();
-  const { issue, result } = await fetchIssueAnalysis(issueKey, settings);
-  const cloudId = (payload && payload.cloudId) || (context && context.cloudId) || null;
-  const issueId = (payload && payload.issueId) || issue.id;
-  const graph = await getGraphContextForIssue({
-    issueId,
-    cloudId,
-    assigneeAccountId: issue.assignee ? issue.assignee.accountId : null,
-  });
-  return {
-    issue: {
-      key: issue.key,
-      summary: issue.summary,
-      status: issue.status,
-      issueType: issue.issueType,
-      priority: issue.priority,
-      assignee: issue.assignee ? issue.assignee.displayName : 'Unassigned',
-      assigneeActive: issue.assignee ? issue.assignee.active : null,
-      reporter: issue.reporter,
-      updated: issue.updated,
-      created: issue.created,
-      duedate: issue.duedate,
-      lastCommentAt: issue.lastCommentAt,
-      lastCommentAuthor: issue.lastCommentAuthor,
-    },
-    score: result.score,
-    severity: result.severity,
-    breakdown: result.breakdown,
-    reasons: result.reasons.map((r) => r.text),
-    flags: result.flags,
-    daysStale: result.daysStale,
-    daysOverdue: result.daysOverdue,
-    blockers: issue.blockers,
-    blockedByResolved: issue.blockedByResolved,
-    blocks: issue.blocks,
-    linkedConfluencePages: issue.linkedPages,
-    graphContext: graph,
-    nextStep: result.nextStep,
-  };
-});
+  getIssuePanelData: async ({ payload, context }) => {
+    const issueKey = String((payload && payload.issueKey) || '').trim().toUpperCase();
+    if (!issueKey) return { error: 'No issue key was provided.' };
+    const settings = await getSettings();
+    const { issue, result } = await fetchIssueAnalysis(issueKey, settings);
+    const cloudId = (payload && payload.cloudId) || (context && context.cloudId) || null;
+    const issueId = (payload && payload.issueId) || issue.id;
+    const graph = await getGraphContextForIssue({
+      issueId,
+      cloudId,
+      assigneeAccountId: issue.assignee ? issue.assignee.accountId : null,
+    });
+    return {
+      issue: {
+        key: issue.key,
+        summary: issue.summary,
+        status: issue.status,
+        issueType: issue.issueType,
+        priority: issue.priority,
+        assignee: issue.assignee ? issue.assignee.displayName : 'Unassigned',
+        assigneeActive: issue.assignee ? issue.assignee.active : null,
+        reporter: issue.reporter,
+        updated: issue.updated,
+        created: issue.created,
+        duedate: issue.duedate,
+        lastCommentAt: issue.lastCommentAt,
+        lastCommentAuthor: issue.lastCommentAuthor,
+      },
+      score: result.score,
+      severity: result.severity,
+      breakdown: result.breakdown,
+      reasons: result.reasons.map((r) => r.text),
+      flags: result.flags,
+      daysStale: result.daysStale,
+      daysOverdue: result.daysOverdue,
+      blockers: issue.blockers,
+      blockedByResolved: issue.blockedByResolved,
+      blocks: issue.blocks,
+      linkedConfluencePages: issue.linkedPages,
+      graphContext: graph,
+      nextStep: result.nextStep,
+    };
+},
 
-resolver.define('postNextStepComment', async ({ payload }) => {
-  const issueKey = String((payload && payload.issueKey) || '').trim().toUpperCase();
-  if (!issueKey) return { error: 'No issue key was provided.' };
-  const settings = await getSettings();
-  const { result } = await fetchIssueAnalysis(issueKey, settings);
-  const comment = await postComment(issueKey, result.nextStep);
-  return { ok: true, issueKey, text: result.nextStep, commentId: comment.id };
-});
+  postNextStepComment: async ({ payload }) => {
+    const issueKey = String((payload && payload.issueKey) || '').trim().toUpperCase();
+    if (!issueKey) return { error: 'No issue key was provided.' };
+    const settings = await getSettings();
+    const { result } = await fetchIssueAnalysis(issueKey, settings);
+    const comment = await postComment(issueKey, result.nextStep);
+    return { ok: true, issueKey, text: result.nextStep, commentId: comment.id };
+},
 
-resolver.define('getSettings', async () => {
-  const settings = await getSettings();
-  const spaces = await listSpaces();
-  const lastDigest = await getLastDigest();
-  return { settings, spaces, lastDigest };
-});
+  getSettings: async () => {
+    const settings = await getSettings();
+    const spaces = await listSpaces();
+    const lastDigest = await getLastDigest();
+    return { settings, spaces, lastDigest };
+},
 
-resolver.define('saveSettings', async ({ payload }) => {
-  const saved = await saveSettings({
-    projectKeys: payload && payload.projectKeys,
-    spaceKey: payload && payload.spaceKey,
-    minScore: payload && payload.minScore,
-    staleDaysMin: payload && payload.staleDaysMin,
-    staleDaysFull: payload && payload.staleDaysFull,
-  });
-  return { settings: saved };
-});
+  saveSettings: async ({ payload }) => {
+    const saved = await saveSettings({
+      projectKeys: payload && payload.projectKeys,
+      spaceKey: payload && payload.spaceKey,
+      minScore: payload && payload.minScore,
+      staleDaysMin: payload && payload.staleDaysMin,
+      staleDaysFull: payload && payload.staleDaysFull,
+    });
+    return { settings: saved };
+},
 
-resolver.define('generateDigestNow', async ({ payload }) => {
-  const settings = await getSettings();
-  const projectKey = String((payload && payload.projectKey) || '').trim().toUpperCase();
-  const spaceKey = String((payload && payload.spaceKey) || settings.spaceKey || '').trim().toUpperCase();
-  if (!projectKey) return { error: 'Pick a project first.' };
-  if (!spaceKey) return { error: 'Set a Confluence space key in settings first.' };
-  const result = await generateDigestForProject(projectKey, spaceKey, settings);
-  return { ok: true, ...result };
-});
+  generateDigestNow: async ({ payload }) => {
+    const settings = await getSettings();
+    const requestedKey = String((payload && payload.projectKey) || '').trim().toUpperCase();
+    const spaceKey = String((payload && payload.spaceKey) || settings.spaceKey || '').trim().toUpperCase();
+    if (!requestedKey) return { error: 'Pick a project first.' };
+    if (!spaceKey) return { error: 'Set a Confluence space key in settings first.' };
+    const resolved = await resolveProjectWithStuckWork(requestedKey, settings);
+    if (!resolved.projectKey) return { error: `${requestedKey} has no issues, and no other project with stuck work was found.` };
+    const result = await generateDigestForProject(resolved.projectKey, spaceKey, settings);
+    if (resolved.fallback) {
+      result.fallback = resolved.fallback;
+      result.fallbackNote = `${requestedKey} has no issues, so this digest covers ${resolved.projectKey} (${resolved.fallback.name}) instead.`;
+    }
+    return { ok: true, ...result };
+},
 
-resolver.define('getDigestPreview', async () => {
-  const settings = await getSettings();
-  const lastDigest = await getLastDigest();
-  const projectKey = settings.projectKeys && settings.projectKeys[0];
-  if (!projectKey) {
-    return { configured: false, settings, lastDigest, ranked: [] };
-  }
-  const ranked = await fetchStuckIssues(projectKey, settings);
-  return { configured: true, projectKey, settings, lastDigest, ranked: ranked.slice(0, 10).map(serializeRow) };
+  getDigestPreview: async () => {
+    const settings = await getSettings();
+    const lastDigest = await getLastDigest();
+    const requestedKey = (settings.projectKeys && settings.projectKeys[0]) || null;
+    const resolved = await resolveProjectWithStuckWork(requestedKey, settings);
+    if (!resolved.projectKey) {
+      return { configured: false, settings, lastDigest, ranked: [] };
+    }
+    const ranked = resolved.ranked;
+    const result = {
+      configured: true,
+      projectKey: resolved.projectKey,
+      settings,
+      lastDigest,
+      ranked: ranked.slice(0, 10).map(serializeRow),
+    };
+    if (resolved.fallback) {
+      result.fallback = resolved.fallback;
+      result.fallbackNote = requestedKey
+        ? `${requestedKey} has no issues, so this digest shows ${resolved.projectKey} (${resolved.fallback.name}), the first project with stuck work.`
+        : `No digest project is configured, so this digest shows ${resolved.projectKey} (${resolved.fallback.name}), the first project with stuck work.`;
+    }
+    return result;
+},
 });
-
-export const handler = resolver.getDefinitions();

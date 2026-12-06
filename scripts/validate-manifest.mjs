@@ -94,6 +94,14 @@ for (const trigger of manifest.modules.scheduledTrigger || []) {
   check(['hour', 'day', 'week'].includes(trigger.interval), `scheduledTrigger ${trigger.key} interval "${trigger.interval}" is valid`);
   check(functions.has(trigger.function), `scheduledTrigger ${trigger.key} references declared function "${trigger.function}"`);
 }
+// The UI resolver must use makeResolver (named export), not
+// `new Resolver()` on the default import: in the deployed webpack bundle the
+// default import binds to the module namespace object and `new` throws
+// "out_namespaceObject is not a constructor" at load time (forge logs,
+// 2026-12-06 — every UI surface failed while Rovo actions worked).
+const resolverSource = readFileSync(path.join(root, 'src', 'resolvers.js'), 'utf8');
+check(!/new\s+Resolver\s*\(/.test(resolverSource), 'resolvers.js does not construct Resolver from the default import');
+check(/makeResolver\s*\(/.test(resolverSource), 'resolvers.js builds the handler with makeResolver');
 // Resources point at real files.
 for (const resource of manifest.resources || []) {
   check(existsSync(path.join(root, resource.path)), `resource ${resource.key} path ${resource.path} exists`);
