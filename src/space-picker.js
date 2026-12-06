@@ -26,8 +26,8 @@ export function spaceKeyFromPageUrl(url) {
  * The numeric Confluence content id of a linked page, or null.
  * The classic remote-link shape `/wiki/pages/viewpage.action?pageId=123`
  * carries NO space key, so the space cannot be read off the URL — but
- * the page id lets the caller ask Confluence which space the page lives
- * in (see getPageSpaceKey). Also understood:
+ * the page id lets the caller ask Confluence for the page's (numeric, v2)
+ * space id (see getPageSpaceId). Also understood:
  * `/wiki/spaces/<KEY>/pages/<id>/…` and `/wiki/pages/<id>`.
  */
 export function pageIdFromPageUrl(url) {

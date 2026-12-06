@@ -104,27 +104,50 @@ check(!/new\s+Resolver\s*\(/.test(resolverSource), 'resolvers.js does not constr
 check(/makeResolver\s*\(/.test(resolverSource), 'resolvers.js builds the handler with makeResolver');
 // The digest preview must resolve in bounded time: the 2026-12-06 re-test
 // showed the Confluence global page spinning ~80s with no content and no
-// error while the resolver scanned projects. getDigestPreview races its
-// work against withTimeout (20s) and the frontend races its invoke
-// against a 25s watchdog.
-check(/withTimeout\s*\(/.test(resolverSource), 'resolvers.js bounds getDigestPreview with withTimeout');
+// error while the resolver scanned projects, and the v2.3.0 re-test showed
+// it STILL spinning 90s+ with no error despite the resolver bound and the
+// frontend watchdog. Two gaps were closed in v2.4.0: (1) the settings
+// reads sat OUTSIDE withTimeout, so a hang there bypassed the bound
+// entirely — the whole preview, settings included, is now inside a 15s
+// bound; (2) the frontend now also has a standalone hard timer that sets
+// the error state directly (not via Promise.race), a loading UI that
+// proves the bundle mounted (heading + elapsed-seconds ticker + Retry),
+// and a .catch() on the effect's load() so no unhandled rejection can
+// leave the page on a bare spinner.
+check(/withTimeout\s*\(\s*work,\s*15000/.test(resolverSource), 'resolvers.js bounds the whole getDigestPreview (settings included) with withTimeout at 15s');
+check(/getSettings\(\)/.test(resolverSource.split('const work = (async')[1] || ''), 'resolvers.js reads settings inside the bounded preview work');
 const digestSource = readFileSync(path.join(root, 'src', 'frontend', 'digest.jsx'), 'utf8');
 check(/Promise\.race/.test(digestSource) && /load-timeout/.test(digestSource), 'frontend/digest.jsx races the preview invoke against a load watchdog');
-// The digest page lookup must not use CQL: an empty/invalid space key (or
-// a title CQL cannot parse) turns the whole query into a 400 "Could not
-// parse cql" (2026-12-06 re-test — "Generate digest now" failed twice
-// with exactly that). The direct content endpoint (spaceKey + title
-// params) rejects a bad key with a clear error instead.
+check(/hardTimer/.test(digestSource) && /setTimeout\(\(\) => \{\s*\n?\s*if \(seq !== loadSeq\.current\) return;/.test(digestSource), 'frontend/digest.jsx has a standalone hard timer that sets the error state directly');
+check(/load\(\)\.catch\(/.test(digestSource), 'frontend/digest.jsx catches a load() rejection from the mount effect');
+check(/setInterval\(\(\) => setElapsed/.test(digestSource), 'frontend/digest.jsx shows an elapsed-seconds ticker while loading');
+// The digest page lookup must use the Confluence REST API v2: the v1
+// "Get content" list endpoint started returning 410 Gone on 2026-12-06
+// ("GoneException: This deprecated endpoint ..."), which broke
+// "Generate digest now" with `Confluence page lookup failed (410)`.
+// v2 identifies spaces by numeric id: page-by-id gives spaceId, the
+// space list maps id -> key, find-by-title filters on space-id + title,
+// create/update go through /wiki/api/v2/pages. No v1 content or space
+// endpoint may remain in the digest path. (The only v1 Confluence call
+// left anywhere is the CQL search in src/jira.js: v2 has no search
+// endpoint and neither CQL search endpoint has an announced deprecation.)
 const confluenceSource = readFileSync(path.join(root, 'src', 'confluence.js'), 'utf8');
-check(!/content\/search\?cql/.test(confluenceSource), 'confluence.js does not build a CQL page lookup (uses the direct content endpoint)');
+check(/\/wiki\/api\/v2\/pages/.test(confluenceSource), 'confluence.js uses the v2 pages API');
+check(/\/wiki\/api\/v2\/spaces/.test(confluenceSource), 'confluence.js uses the v2 spaces API');
+// (Comments name the deprecated v1 paths for the record, so strip them
+// before checking that no v1 endpoint is actually called.)
+const confluenceCode = confluenceSource.replace(/\/\/.*$/gm, '');
+check(!/rest\/api\/content/.test(confluenceCode), 'confluence.js uses no v1 content endpoint (410 Gone)');
+check(!/rest\/api\/space/.test(confluenceCode), 'confluence.js uses no v1 space endpoint');
 check(/isValidSpaceKey\(spaceKey\)/.test(confluenceSource), 'confluence.js validates the space key before the page lookup');
+check(/getPageSpaceId/.test(confluenceSource), 'confluence.js resolves a page id to a v2 space id');
 // The digest space auto-detect must understand classic remote-link URLs
 // (`/wiki/pages/viewpage.action?pageId=…` carries no space key) and
 // resolve their space by content id, or detection silently finds nothing
 // even when the project has linked pages.
 const spacePickerSource = readFileSync(path.join(root, 'src', 'space-picker.js'), 'utf8');
 check(/pageIdFromPageUrl/.test(spacePickerSource), 'space-picker.js extracts a page id from viewpage.action URLs');
-check(/getPageSpaceKey/.test(readFileSync(path.join(root, 'src', 'digest.js'), 'utf8')), 'digest.js resolves linked-page spaces by content id');
+check(/getPageSpaceId/.test(readFileSync(path.join(root, 'src', 'digest.js'), 'utf8')), 'digest.js resolves linked-page spaces by content id (v2 space id)');
 // A blocker whose assignee was never fetched must never be reported as
 // unassigned (2026-12-06 re-test: MOBL-12 is assigned to Alana Grant,
 // but the suggestion claimed "It has no assignee."). The claim is only
@@ -154,9 +177,11 @@ for (const file of readdirSync(path.join(root, 'src', 'frontend')).filter((f) =>
 for (const resource of manifest.resources || []) {
   check(existsSync(path.join(root, resource.path)), `resource ${resource.key} path ${resource.path} exists`);
 }
-// Required scopes are present.
+// Required scopes are present. The v2 Confluence calls need the granular
+// scopes (added by `forge lint --fix` in v2.4.0); the classic scopes stay
+// for the CQL search in src/jira.js and the v1 label endpoint.
 const scopes = manifest.permissions?.scopes || [];
-for (const scope of ['read:jira-work', 'write:jira-work', 'read:jira-user', 'read:confluence-content.summary', 'write:confluence-content', 'storage:app', 'read:graph:issue:jira']) {
+for (const scope of ['read:jira-work', 'write:jira-work', 'read:jira-user', 'read:confluence-content.summary', 'write:confluence-content', 'read:page:confluence', 'write:page:confluence', 'read:space:confluence', 'storage:app', 'read:graph:issue:jira']) {
   check(scopes.includes(scope), `scope ${scope} declared`);
 }
 

@@ -79,7 +79,8 @@ modules:
           title: Project key
           type: string
           required: false
-          description: The Jira project key, for example MOBL. Leave empty to use the first project with stuck work.
+          description: The Jira project key, for example MOBL. Leave empty to use the
+            first project with stuck work.
         maxResults:
           title: Maximum results
           type: string
@@ -128,7 +129,8 @@ modules:
           title: Project key
           type: string
           required: false
-          description: The Jira project key, for example MOBL. Leave empty to use the first project with stuck work.
+          description: The Jira project key, for example MOBL. Leave empty to use the
+            first project with stuck work.
   function:
     - key: resolver
       handler: resolvers.handler
@@ -153,6 +155,9 @@ resources:
     path: prompts
 permissions:
   scopes:
+    - read:space:confluence
+    - read:page:confluence
+    - write:page:confluence
     - search:confluence
     - read:jira-work
     - write:jira-work

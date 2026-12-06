@@ -15,7 +15,8 @@
 // it and show it in the UI.
 
 import { fetchStuckIssues, resolveProjectWithStuckWork } from './jira.js';
-import { createOrUpdateDigestPage, listSpaces, getPageSpaceKey, isValidSpaceKey } from './confluence.js';
+import { createOrUpdateDigestPage, listSpaces, getPageSpaceId, isValidSpaceKey } from './confluence.js';
+import { spaceKeyById, isWritableSpace } from './confluence-shapes.js';
 import { buildDigest } from './digest-content.js';
 import { getSettings, saveSettings, setLastDigest } from './settings.js';
 import { mostLinkedSpaceKey, pageIdsFromPages } from './space-picker.js';
@@ -28,10 +29,10 @@ import { mapWithConcurrency } from './async-pool.js';
  *      pages (their page URLs carry the space key);
  *   2. the space of those pages by content id — classic remote-link
  *      URLs (`/wiki/pages/viewpage.action?pageId=…`) carry no space key,
- *      so the space is asked of Confluence per page id;
- *   3. otherwise the first space with a usable key the app can see
- *      (personal spaces, `~…`, are skipped: they are not valid digest
- *      targets and break CQL lookups).
+ *      so the page is asked for its (numeric, v2) space id and the space
+ *      list maps that id back to a key. One spaces call serves all ids.
+ *   3. otherwise the first writable space the app can see (personal
+ *      spaces are skipped: they are not valid digest targets).
  * Returns { spaceKey, method } with method 'linked' | 'page-id' |
  * 'first-space' | null. Never returns an empty or invalid key.
  */
@@ -40,10 +41,17 @@ export async function resolveDigestSpace(pages, useApp = false) {
   if (linked) return { spaceKey: linked, method: 'linked' };
   const pageIds = pageIdsFromPages(pages);
   if (pageIds.length > 0) {
+    let spaces = [];
+    try {
+      spaces = await listSpaces(useApp);
+    } catch {
+      spaces = [];
+    }
     const counts = new Map();
     await mapWithConcurrency(pageIds, 4, async (id) => {
-      const key = await getPageSpaceKey(id, useApp);
-      if (key) counts.set(key, (counts.get(key) || 0) + 1);
+      const spaceId = await getPageSpaceId(id, useApp);
+      const key = spaceId ? spaceKeyById(spaces, spaceId) : null;
+      if (key && isValidSpaceKey(key)) counts.set(key, (counts.get(key) || 0) + 1);
     });
     let best = null;
     let bestCount = 0;
@@ -54,10 +62,13 @@ export async function resolveDigestSpace(pages, useApp = false) {
       }
     }
     if (best) return { spaceKey: best, method: 'page-id' };
+    const first = (spaces || []).find((s) => isWritableSpace(s));
+    if (first) return { spaceKey: first.key, method: 'first-space' };
+    return { spaceKey: null, method: null };
   }
   try {
     const spaces = await listSpaces(useApp);
-    const first = (spaces || []).find((s) => isValidSpaceKey(s.key));
+    const first = (spaces || []).find((s) => isWritableSpace(s));
     if (first) return { spaceKey: first.key, method: 'first-space' };
   } catch {
     // No space readable — the caller reports it clearly below.

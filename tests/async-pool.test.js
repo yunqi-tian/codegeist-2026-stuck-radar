@@ -59,3 +59,14 @@ test('withTimeout passes through the promise rejection when it settles first', a
     /inner boom/,
   );
 });
+
+test('withTimeout rejects when the wrapped promise never settles at all', async () => {
+  // The digest page spin (2026-12-06 re-test): the resolver's work must
+  // be cut off even when the underlying promise hangs forever, not just
+  // when it is slow. A promise that never settles must still lose the race.
+  const never = new Promise(() => {});
+  await assert.rejects(
+    withTimeout(never, 10, 'Loading took too long'),
+    /Loading took too long/,
+  );
+});

@@ -6,7 +6,7 @@ import { makeResolver } from '@forge/resolver';
 import { fetchIssueAnalysis, postComment, listProjects, fetchStuckIssues, fetchStuckIssuesLight, resolveProjectWithStuckWork } from './jira.js';
 import { listSpaces } from './confluence.js';
 import { getGraphContextForIssue } from './teamwork-graph.js';
-import { getSettings, saveSettings, getLastDigest } from './settings.js';
+import { getSettings, saveSettings, getLastDigest, DEFAULT_APP_SETTINGS } from './settings.js';
 import { generateDigestForProject } from './digest.js';
 import { withTimeout } from './async-pool.js';
 
@@ -170,17 +170,24 @@ export const handler = makeResolver({
 },
 
   getDigestPreview: async () => {
-    const settings = await getSettings();
-    const lastDigest = await getLastDigest();
-    const requestedKey = (settings.projectKeys && settings.projectKeys[0]) || null;
-    // The whole preview resolves in bounded time: a slow project scan
-    // used to leave the digest global page spinning forever (~80s, no
-    // content, no error — 2026-12-06 re-test). 20s is inside the UI
-    // invoke budget, so a timeout returns a real error state instead.
+    console.log('Stuck Radar getDigestPreview: start');
+    // The ENTIRE preview — including the settings reads — runs inside the
+    // bound. In v2.3.0 the two KVS reads sat outside withTimeout, so a hang
+    // there left the digest global page spinning with no error state at
+    // all, and the frontend watchdog never produced an error either
+    // (2026-12-06 re-test: 90s + 45s of spinner, no content, no error).
+    // 15s is well inside the UI invoke budget, so a timeout returns a
+    // real error state instead. Breadcrumbs go to `forge logs` so a
+    // future hang can be placed exactly.
     const work = (async () => {
+      const settings = await getSettings();
+      const lastDigest = await getLastDigest();
+      const requestedKey = (settings.projectKeys && settings.projectKeys[0]) || null;
+      console.log(`Stuck Radar getDigestPreview: settings loaded (digest projects: ${(settings.projectKeys || []).join(',') || 'none'})`);
       if (requestedKey) {
         const resolved = await resolveProjectWithStuckWork(requestedKey, settings);
         if (!resolved.projectKey) {
+          console.log(`Stuck Radar getDigestPreview: ${requestedKey} has no issues and no fallback project; returning unconfigured`);
           return { configured: false, settings, lastDigest, ranked: [] };
         }
         const result = {
@@ -195,6 +202,7 @@ export const handler = makeResolver({
           result.fallback = resolved.fallback;
           result.fallbackNote = `${requestedKey} has no issues, so this digest shows ${resolved.projectKey} (${resolved.fallback.name}), the first project with stuck work.`;
         }
+        console.log(`Stuck Radar getDigestPreview: returning ${result.projectKey} (${result.ranked.length} rows)`);
         return result;
       }
       // No digest project configured: find the default project with a
@@ -217,9 +225,12 @@ export const handler = makeResolver({
         }
       }
       if (!winner) {
+        console.log('Stuck Radar getDigestPreview: no project with stuck work found; returning unconfigured');
         return { configured: false, settings, lastDigest, ranked: [] };
       }
+      console.log(`Stuck Radar getDigestPreview: scan winner ${winner.key}; running full fetch`);
       const ranked = await fetchStuckIssues(winner.key, settings);
+      console.log(`Stuck Radar getDigestPreview: returning ${winner.key} (${ranked.length} rows)`);
       return {
         configured: true,
         projectKey: winner.key,
@@ -232,9 +243,12 @@ export const handler = makeResolver({
       };
     })();
     try {
-      return await withTimeout(work, 20000, 'Loading the digest took too long (over 20 seconds) while scanning projects for stuck work. Try again, or open the Stuck Radar dashboard in Jira and set a digest project.');
+      return await withTimeout(work, 15000, 'Loading the digest took too long (over 15 seconds) while scanning projects for stuck work. Try again, or open the Stuck Radar dashboard in Jira and set a digest project.');
     } catch (e) {
-      return { configured: false, settings, lastDigest, ranked: [], fetchError: String((e && e.message) || e) };
+      // The settings reads themselves may have been the slow part, so the
+      // fallback carries defaults instead of the (possibly unread) settings.
+      console.log(`Stuck Radar getDigestPreview: bound hit or failed: ${String((e && e.message) || e)}`);
+      return { configured: false, settings: { ...DEFAULT_APP_SETTINGS }, lastDigest: null, ranked: [], fetchError: String((e && e.message) || e) };
     }
 },
 });
