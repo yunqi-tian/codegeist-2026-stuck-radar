@@ -144,10 +144,13 @@ const App = () => {
       ]);
       if (result.error) setNotice({ appearance: 'warning', text: result.error });
       else {
+        // The notice ALWAYS names the space: the 2026-12-06 re-test
+        // created the page in the wrong space and the old notice gave no
+        // hint where it went.
         const spaceNote = result.spaceAutoDetected
-          ? ` Confluence space ${result.spaceKey} was auto-detected and saved to settings.`
+          ? ' The space was auto-detected and saved to settings.'
           : '';
-        setNotice({ appearance: 'success', text: `Digest ${result.updated ? 'updated' : 'created'}: ${result.stuckCount} stuck issue(s).${spaceNote}` });
+        setNotice({ appearance: 'success', text: `Digest ${result.updated ? 'updated' : 'created'} for ${data.projectKey} in space ${result.spaceKey || '(unknown)'}: ${result.stuckCount} stuck issue(s).${spaceNote}` });
         load();
       }
     } catch (e) {
@@ -225,7 +228,7 @@ const App = () => {
         <Stack space="space.200">
           <Text>
             Top stuck work in {data.projectKey} right now. The full weekly digest is published as a Confluence page
-            in space {data.settings.spaceKey || '(no space set)'}.
+            in space {data.spaceKey || data.settings.spaceKey || '(no space set)'}{data.spaceAutoDetected ? ' (auto-detected from this project’s linked pages)' : ''}.
           </Text>
           {data.lastDigest && data.lastDigest.results && (
             <Text>

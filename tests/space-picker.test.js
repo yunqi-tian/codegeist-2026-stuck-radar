@@ -5,7 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spaceKeyFromPageUrl, pageIdFromPageUrl, pageIdsFromPages, mostLinkedSpaceKey } from '../src/space-picker.js';
+import { spaceKeyFromPageUrl, pageIdFromPageUrl, pageIdsFromPages, mostLinkedSpaceKey, pickEffectiveSpaceKey } from '../src/space-picker.js';
 
 test('spaceKeyFromPageUrl parses /wiki/spaces/<KEY>/ page URLs', () => {
   assert.equal(
@@ -77,5 +77,62 @@ test('pageIdsFromPages collects ids only from pages whose URL names no space', (
       { url: 'https://example.com/nope' },
     ]),
     ['222', '333'],
+  );
+});
+
+// pickEffectiveSpaceKey — the stale-saved-space rule (2026-12-06 re-test:
+// a saved auto-detected first-space value kept routing the digest to the
+// wrong space while the project's own pages link a different one).
+
+test('pickEffectiveSpaceKey uses the detected space when nothing is saved', () => {
+  assert.deepEqual(
+    pickEffectiveSpaceKey({ savedKey: '', savedSource: '', detected: { spaceKey: 'MD', method: 'linked' } }),
+    { spaceKey: 'MD', method: 'linked', autoDetected: true, changed: true },
+  );
+  assert.deepEqual(
+    pickEffectiveSpaceKey({ savedKey: '', savedSource: '', detected: null }),
+    { spaceKey: null, method: null, autoDetected: false, changed: false },
+  );
+});
+
+test('pickEffectiveSpaceKey never overrides a MANUAL saved key', () => {
+  assert.deepEqual(
+    pickEffectiveSpaceKey({ savedKey: 'EO', savedSource: 'manual', detected: { spaceKey: 'MD', method: 'linked' } }),
+    { spaceKey: 'EO', method: 'settings', autoDetected: false, changed: false },
+  );
+});
+
+test('pickEffectiveSpaceKey lets strong linked evidence override an AUTO saved key', () => {
+  assert.deepEqual(
+    pickEffectiveSpaceKey({ savedKey: 'EO', savedSource: 'auto', detected: { spaceKey: 'MD', method: 'linked' } }),
+    { spaceKey: 'MD', method: 'linked', autoDetected: true, changed: true },
+  );
+  assert.deepEqual(
+    pickEffectiveSpaceKey({ savedKey: 'EO', savedSource: 'auto', detected: { spaceKey: 'MD', method: 'page-id' } }),
+    { spaceKey: 'MD', method: 'page-id', autoDetected: true, changed: true },
+  );
+});
+
+test('pickEffectiveSpaceKey treats a legacy (sourceless) saved key like auto', () => {
+  assert.deepEqual(
+    pickEffectiveSpaceKey({ savedKey: 'EO', savedSource: '', detected: { spaceKey: 'MD', method: 'linked' } }),
+    { spaceKey: 'MD', method: 'linked', autoDetected: true, changed: true },
+  );
+});
+
+test('pickEffectiveSpaceKey keeps an AUTO saved key against weak or absent evidence', () => {
+  // 'first-space' is weak: it says nothing about this project.
+  assert.deepEqual(
+    pickEffectiveSpaceKey({ savedKey: 'EO', savedSource: 'auto', detected: { spaceKey: 'MD', method: 'first-space' } }),
+    { spaceKey: 'EO', method: 'settings', autoDetected: false, changed: false },
+  );
+  assert.deepEqual(
+    pickEffectiveSpaceKey({ savedKey: 'EO', savedSource: 'auto', detected: null }),
+    { spaceKey: 'EO', method: 'settings', autoDetected: false, changed: false },
+  );
+  // Strong evidence for the SAME key is not a change.
+  assert.deepEqual(
+    pickEffectiveSpaceKey({ savedKey: 'MD', savedSource: 'auto', detected: { spaceKey: 'MD', method: 'linked' } }),
+    { spaceKey: 'MD', method: 'settings', autoDetected: false, changed: false },
   );
 });

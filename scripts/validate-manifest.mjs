@@ -159,6 +159,50 @@ check(/assigneeKnown/.test(scoringSource), 'scoring.js tracks whether a blocker 
 const jiraSource = readFileSync(path.join(root, 'src', 'jira.js'), 'utf8');
 check(/enrichBlockerAssignees\(/.test(jiraSource), 'jira.js enriches blocker assignees before building next steps');
 check(/fetchStuckIssuesLight/.test(jiraSource), 'jira.js has a cheap light fetch for the digest project scan');
+// The digest space routing must not trust a saved key blindly (2026-12-06
+// re-test: a stale auto-detected first-space value kept routing the digest
+// to the wrong space while the project's own pages link a different one).
+// Settings record the key's provenance; a manual key always wins, an auto
+// or legacy key is re-validated against linked evidence, and the success
+// notice always names the space so a wrong landing is visible at once.
+const settingsSource = readFileSync(path.join(root, 'src', 'settings.js'), 'utf8');
+check(/spaceKeySource/.test(settingsSource), 'settings.js records space key provenance (spaceKeySource)');
+check(/spaceKeySource:\s*''/.test(settingsSource), 'settings.js defaults spaceKeySource to legacy empty');
+check(/if \(!next\.spaceKey\) \{\s*\n?\s*next\.spaceKeySource = ''/.test(settingsSource), 'settings.js clears provenance when the space key is cleared');
+check(/pickEffectiveSpaceKey/.test(spacePickerSource), 'space-picker.js decides the effective space from saved key + detection');
+check(/'linked'/.test(spacePickerSource) && /'page-id'/.test(spacePickerSource), 'space-picker.js treats linked/page-id evidence as strong enough to override an auto key');
+check(/'manual'/.test(spacePickerSource), 'space-picker.js never overrides a manual saved key');
+const digestBackendSource = readFileSync(path.join(root, 'src', 'digest.js'), 'utf8');
+check(/resolveEffectiveDigestSpace/.test(digestBackendSource), 'digest.js resolves the effective space through one shared rule');
+check(/collectLinkedPages/.test(digestBackendSource), 'digest.js collects linked pages for space resolution');
+check(/spaceKeyChanged/.test(digestBackendSource), 'digest.js reports when the effective space differs from the saved one');
+check(/pickMostStuckProject/.test(readFileSync(path.join(root, 'src', 'project-picker.js'), 'utf8')), 'project-picker.js picks the project with the most stuck work for the unconfigured digest page');
+check(/spaceKeySource: 'manual'/.test(resolverSource), 'resolvers.js marks a form-saved space key as manual');
+check(/spaceKeyChanged/.test(resolverSource), 'resolvers.js persists the space when generation corrects it');
+check(/pickMostStuckProject\(counts\)/.test(resolverSource), 'resolvers.js picks the most-stuck project for the unconfigured digest preview');
+check(/resolveEffectiveDigestSpace\(\{/.test(resolverSource), 'resolvers.js resolves the digest space in the preview (Confluence store is separate from the Jira dashboard store)');
+const dashboardSource = readFileSync(path.join(root, 'src', 'frontend', 'dashboard.jsx'), 'utf8');
+check(/in space \$\{result\.spaceKey/.test(dashboardSource), 'frontend/dashboard.jsx names the space in the digest success notice');
+check(/in space \$\{result\.spaceKey/.test(digestSource), 'frontend/digest.jsx names the space in the digest success notice');
+check(/data\.spaceKey \|\| data\.settings\.spaceKey/.test(digestSource), 'frontend/digest.jsx shows the resolved space, not just the saved setting');
+// No demo-site space key may be hardcoded anywhere in src: the space rules
+// are generic (linked → page-id → first space) and must stay that way.
+// (Comments are stripped first; project keys such as MOBL in example text
+// are not space keys and are not checked here.)
+const stripComments = (s) => s.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+const walkSrc = (dir) => {
+  let files = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, entry.name);
+    if (entry.isDirectory()) files = files.concat(walkSrc(p));
+    else if (/\.(js|jsx)$/.test(entry.name)) files.push(p);
+  }
+  return files;
+};
+for (const file of walkSrc(path.join(root, 'src'))) {
+  const code = stripComments(readFileSync(file, 'utf8'));
+  check(!/['"](EO|MD|CLSD)['"]/.test(code), `${path.relative(root, file)}: no hardcoded demo-site space key`);
+}
 // UI Kit has no lowercase HTML tags: `<strong>` (and friends) are unknown
 // components and the whole surface fails at render time with
 // "encountered unknown component strong" (2026-12-06 re-test — dashboard

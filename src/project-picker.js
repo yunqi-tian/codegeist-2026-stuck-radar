@@ -113,3 +113,34 @@ export async function resolveProjectWithStuckWork(requestedKey, settings, deps =
   }
   return fallBack(key, 'no-issues');
 }
+
+/**
+ * The project with the MOST stuck work from a light-scan count list —
+ * pure, no Forge imports. `counts` is [{ key, name, count }] (one entry
+ * per scanned project; counts are the cheap light-fetch totals, an upper
+ * bound used only to rank projects). The winner is always re-fetched
+ * with the full fetch afterwards, so the rows shown are accurate.
+ * Ties keep the earliest entry; projects with no stuck work (count 0 or
+ * missing) never win; null when nothing has stuck work.
+ *
+ * Used ONLY by the unconfigured Confluence digest page: it has no project
+ * context (unlike the Jira dashboard, which sits on a project page, or
+ * Rovo, which is asked about a project), so "first project in list
+ * order" is arbitrary — list order put a small project first while the
+ * site's real stuck project sat further down. "Most stuck work" is the
+ * project where a digest is most useful, and it is deterministic data,
+ * not list order. The dashboard / Rovo "first project with stuck work"
+ * rule above is unchanged.
+ */
+export function pickMostStuckProject(counts) {
+  let best = null;
+  for (const entry of counts || []) {
+    if (!entry || !entry.key) continue;
+    const count = Number(entry.count) || 0;
+    if (count <= 0) continue;
+    if (!best || count > best.count) {
+      best = { key: entry.key, name: entry.name || entry.key, count };
+    }
+  }
+  return best;
+}

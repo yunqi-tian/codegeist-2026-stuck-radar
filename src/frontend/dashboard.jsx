@@ -136,13 +136,20 @@ const App = () => {
       const result = await invoke('generateDigestNow', { projectKey, spaceKey: settingsForm.spaceKey });
       if (result.error) setNotice({ appearance: 'warning', text: result.error });
       else {
-        if (result.spaceAutoDetected && result.spaceKey) {
+        // The space can change under us (a stale auto-detected value
+        // overridden by the project's linked pages): keep the form in
+        // sync so the next generate and the saved setting agree.
+        if (result.spaceKey && result.spaceKey !== settingsForm.spaceKey) {
           setSettingsForm((f) => ({ ...f, spaceKey: result.spaceKey }));
         }
+        // The notice ALWAYS names the space: the 2026-12-06 re-test
+        // created the page in the wrong space and the old notice
+        // ("Digest created for MOBL: 50 stuck issue(s).") gave no hint
+        // where it went.
         const spaceNote = result.spaceAutoDetected
-          ? ` Confluence space ${result.spaceKey} was auto-detected and saved to settings.`
+          ? ' The space was auto-detected and saved to settings.'
           : '';
-        setNotice({ appearance: 'success', text: `Digest ${result.updated ? 'updated' : 'created'} for ${projectKey}: ${result.stuckCount} stuck issue(s).${spaceNote}` });
+        setNotice({ appearance: 'success', text: `Digest ${result.updated ? 'updated' : 'created'} for ${projectKey} in space ${result.spaceKey || '(unknown)'}: ${result.stuckCount} stuck issue(s).${spaceNote}` });
       }
     } catch (e) {
       setNotice({ appearance: 'error', text: `Digest failed: ${e && e.message ? e.message : e}` });
@@ -267,7 +274,7 @@ const App = () => {
         value={settingsForm.spaceKey}
         onChange={(e) => setSettingsForm((f) => ({ ...f, spaceKey: e.target.value }))}
       />
-      <Text>Leave it blank to auto-detect: the digest uses the space most linked from this project's pages, or the first space it can write to. The detected space is saved here.</Text>
+      <Text>Save it blank to auto-detect: the digest uses the space most linked from this project's pages, or the first space it can write to. The detected space is saved here. A space saved by auto-detection is re-checked against this project's linked pages every time a digest is generated — if the project links a different space, the digest follows the links. A space you save here yourself is always used as-is.</Text>
       <Textfield
         label="Digest projects (comma-separated project keys)"
         placeholder="For example: MOBL, TEAM"

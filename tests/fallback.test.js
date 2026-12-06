@@ -4,7 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findFirstProjectWithStuckIssues, resolveProjectWithStuckWork } from '../src/project-picker.js';
+import { findFirstProjectWithStuckIssues, resolveProjectWithStuckWork, pickMostStuckProject } from '../src/project-picker.js';
 
 const ranked = (keys) => keys.map((key) => ({ issue: { key }, result: { score: 80 } }));
 
@@ -131,4 +131,32 @@ test('findFirstProjectWithStuckIssues returns null when the project list fails',
     fetchStuckIssues: async () => [],
   });
   assert.equal(found, null);
+});
+
+// pickMostStuckProject — the unconfigured digest page's default (2026-12-06
+// re-test: list order put a small project first while the site's real stuck
+// project sat further down, so the page must pick by stuck count, not order).
+
+test('pickMostStuckProject picks the highest count, not the first entry', () => {
+  assert.deepEqual(
+    pickMostStuckProject([
+      { key: 'CLSD', name: 'Commercial Legal Service Desk', count: 5 },
+      { key: 'MOBL', name: 'Mobile Dev', count: 50 },
+      { key: 'TD', name: 'Tally Dev', count: 0 },
+    ]),
+    { key: 'MOBL', name: 'Mobile Dev', count: 50 },
+  );
+});
+
+test('pickMostStuckProject keeps the earliest entry on a tie and returns null when nothing is stuck', () => {
+  assert.deepEqual(
+    pickMostStuckProject([
+      { key: 'A', name: 'A project', count: 10 },
+      { key: 'B', name: 'B project', count: 10 },
+    ]),
+    { key: 'A', name: 'A project', count: 10 },
+  );
+  assert.equal(pickMostStuckProject([{ key: 'TD', name: 'Tally Dev', count: 0 }]), null);
+  assert.equal(pickMostStuckProject([]), null);
+  assert.equal(pickMostStuckProject(null), null);
 });
