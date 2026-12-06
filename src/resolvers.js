@@ -54,6 +54,9 @@ export const handler = makeResolver({
         atRisk: ranked.filter(({ result }) => result.severity === 'At risk').length,
       },
       generatedAt: new Date().toISOString(),
+      // When the fetch itself failed, say so: a failed load must never
+      // render as "0 stuck issues" (see project-picker.js).
+      fetchError: resolved.fetchError || null,
     };
     if (resolved.fallback) {
       result.fallback = resolved.fallback;
@@ -142,10 +145,22 @@ export const handler = makeResolver({
     const requestedKey = String((payload && payload.projectKey) || '').trim().toUpperCase();
     const spaceKey = String((payload && payload.spaceKey) || settings.spaceKey || '').trim().toUpperCase();
     if (!requestedKey) return { error: 'Pick a project first.' };
-    if (!spaceKey) return { error: 'Set a Confluence space key in settings first.' };
     const resolved = await resolveProjectWithStuckWork(requestedKey, settings);
     if (!resolved.projectKey) return { error: `${requestedKey} has no issues, and no other project with stuck work was found.` };
-    const result = await generateDigestForProject(resolved.projectKey, spaceKey, settings);
+    if (resolved.fetchError) return { error: `Could not load ${resolved.projectKey}: ${resolved.fetchError}` };
+    // No space key required from the caller: generateDigestForProject
+    // auto-detects one (linked space, else first space). A detected key is
+    // saved so the dashboard settings and the weekly trigger use it.
+    let result;
+    try {
+      result = await generateDigestForProject(resolved.projectKey, spaceKey, settings);
+    } catch (e) {
+      return { error: String((e && e.message) || e) };
+    }
+    if (result.spaceAutoDetected && !settings.spaceKey) {
+      const saved = await saveSettings({ spaceKey: result.spaceKey });
+      result.settings = saved;
+    }
     if (resolved.fallback) {
       result.fallback = resolved.fallback;
       result.fallbackNote = `${requestedKey} has no issues, so this digest covers ${resolved.projectKey} (${resolved.fallback.name}) instead.`;
@@ -168,6 +183,7 @@ export const handler = makeResolver({
       settings,
       lastDigest,
       ranked: ranked.slice(0, 10).map(serializeRow),
+      fetchError: resolved.fetchError || null,
     };
     if (resolved.fallback) {
       result.fallback = resolved.fallback;

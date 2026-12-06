@@ -13,7 +13,7 @@
 // cleanly with esbuild, which resolves all imports.
 //
 // Run: npm run validate:manifest
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { parse } from 'yaml';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -102,6 +102,20 @@ for (const trigger of manifest.modules.scheduledTrigger || []) {
 const resolverSource = readFileSync(path.join(root, 'src', 'resolvers.js'), 'utf8');
 check(!/new\s+Resolver\s*\(/.test(resolverSource), 'resolvers.js does not construct Resolver from the default import');
 check(/makeResolver\s*\(/.test(resolverSource), 'resolvers.js builds the handler with makeResolver');
+// UI Kit has no lowercase HTML tags: `<strong>` (and friends) are unknown
+// components and the whole surface fails at render time with
+// "encountered unknown component strong" (2026-12-06 re-test — dashboard
+// and digest page crashed as soon as rows loaded, panel without <strong>
+// worked). Bold text is the `Strong` component from @forge/react.
+for (const file of readdirSync(path.join(root, 'src', 'frontend')).filter((f) => f.endsWith('.jsx'))) {
+  const source = readFileSync(path.join(root, 'src', 'frontend', file), 'utf8');
+  for (const tag of ['strong', 'b', 'em', 'i', 'u']) {
+    check(!new RegExp(`<${tag}[\\s>]`).test(source), `frontend/${file}: no raw <${tag}> HTML tag (use the UI Kit component)`);
+  }
+  if (/<Strong[\s>]/.test(source)) {
+    check(/Strong/.test(source.split('from \'@forge/react\'')[0]) || /import[\s\S]*?Strong[\s\S]*?from '@forge\/react'/.test(source), `frontend/${file}: Strong is imported from @forge/react`);
+  }
+}
 // Resources point at real files.
 for (const resource of manifest.resources || []) {
   check(existsSync(path.join(root, resource.path)), `resource ${resource.key} path ${resource.path} exists`);

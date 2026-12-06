@@ -120,12 +120,17 @@ Open the **Stuck Radar** project page in Jira and scroll to **Digest
 settings**:
 
 - **Confluence space key** — where the weekly digest page is written.
+  Leave it blank and the digest auto-detects a space: first the space most
+  linked from the project's stuck issues' Confluence pages, otherwise the
+  first space the app can write to. A detected key is saved here, so the
+  weekly trigger uses it too.
 - **Digest projects** — comma-separated project keys the weekly trigger covers.
+  Leave it blank and the trigger covers the first project with stuck work.
 - **Minimum score shown** — dashboard threshold (default 25).
 
-Without a space key and at least one project, the weekly trigger logs a
-skip message and does nothing. The digest can also be generated on demand
-from the dashboard or from the Confluence digest page.
+Without a project with stuck work, the weekly trigger logs a skip message
+and does nothing. The digest can also be generated on demand from the
+dashboard or from the Confluence digest page.
 
 ## Trying it
 

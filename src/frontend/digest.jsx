@@ -11,6 +11,7 @@ import ForgeReconciler, {
   SectionMessage,
   Spinner,
   Stack,
+  Strong,
   Text,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
@@ -33,7 +34,13 @@ const App = () => {
     setLoading(true);
     setError(null);
     try {
-      setData(await invoke('getDigestPreview', {}));
+      const data = await invoke('getDigestPreview', {});
+      if (data && data.fetchError) {
+        setError(`Could not load the digest for ${data.projectKey || 'this project'}: ${data.fetchError} — try again.`);
+        setData(null);
+      } else {
+        setData(data);
+      }
     } catch (e) {
       setError(`Could not load the digest: ${e && e.message ? e.message : e}`);
     } finally {
@@ -56,7 +63,10 @@ const App = () => {
       });
       if (result.error) setNotice({ appearance: 'warning', text: result.error });
       else {
-        setNotice({ appearance: 'success', text: `Digest ${result.updated ? 'updated' : 'created'}: ${result.stuckCount} stuck issue(s).` });
+        const spaceNote = result.spaceAutoDetected
+          ? ` Confluence space ${result.spaceKey} was auto-detected and saved to settings.`
+          : '';
+        setNotice({ appearance: 'success', text: `Digest ${result.updated ? 'updated' : 'created'}: ${result.stuckCount} stuck issue(s).${spaceNote}` });
         load();
       }
     } catch (e) {
@@ -131,7 +141,7 @@ const App = () => {
               rows={data.ranked.map((row) => ({
                 key: row.key,
                 cells: [
-                  { key: 'issue', content: <Text><strong>{row.key}</strong> — {row.summary}</Text> },
+                  { key: 'issue', content: <Text><Strong>{row.key}</Strong> — {row.summary}</Text> },
                   { key: 'score', content: <Lozenge appearance={severityAppearance(row.severity)}>{row.score} · {row.severity}</Lozenge> },
                   { key: 'why', content: <Text>{row.reasons.join('; ')}</Text> },
                   { key: 'owner', content: <Text>{row.assignee}</Text> },

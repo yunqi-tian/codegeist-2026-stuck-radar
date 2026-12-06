@@ -53,8 +53,14 @@ export async function findFirstProjectWithStuckIssues(settings, deps = {}) {
 /**
  * Resolve the project to report on. `requestedKey` may be null/empty.
  * `deps`: { fetchStuckIssues, projectHasIssues, listProjects, maxProjects? }.
- * Returns { projectKey, ranked, fallback, healthy, empty } where `fallback`
- * is null or { from, to, name, reason: 'no-key-given' | 'no-issues' }.
+ * Returns { projectKey, ranked, fallback, healthy, empty, fetchError } where
+ * `fallback` is null or { from, to, name, reason: 'no-key-given' | 'no-issues' }
+ * and `fetchError` is null or the message of the error thrown while fetching
+ * the requested project's issues. A fetch error on a project that DOES have
+ * issues is reported as `fetchError` — never as "healthy, 0 stuck": the
+ * 2026-12-06 re-test showed the dashboard displaying "0 critical 0 stuck
+ * 0 at risk" for MOBL while the same project's issues scored fine in the
+ * panel and Rovo, because the failed fetch was silently swallowed here.
  */
 export async function resolveProjectWithStuckWork(requestedKey, settings, deps = {}) {
   const fetchStuckIssues = deps.fetchStuckIssues || (async () => []);
@@ -70,21 +76,24 @@ export async function resolveProjectWithStuckWork(requestedKey, settings, deps =
         fallback: { from: from || null, to: found.key, name: found.name, reason },
         healthy: false,
         empty: false,
+        fetchError: null,
       };
     }
-    return { projectKey: from || null, ranked: [], fallback: null, healthy: false, empty: true };
+    return { projectKey: from || null, ranked: [], fallback: null, healthy: false, empty: true, fetchError: null };
   };
 
   if (!key) return fallBack(null, 'no-key-given');
 
   let ranked = [];
+  let fetchError = null;
   try {
     ranked = (await fetchStuckIssues(key, settings)) || [];
-  } catch {
+  } catch (e) {
     ranked = [];
+    fetchError = String((e && e.message) || e);
   }
   if (ranked.length > 0) {
-    return { projectKey: key, ranked, fallback: null, healthy: false, empty: false };
+    return { projectKey: key, ranked, fallback: null, healthy: false, empty: false, fetchError: null };
   }
   let hasIssues = false;
   try {
@@ -93,9 +102,14 @@ export async function resolveProjectWithStuckWork(requestedKey, settings, deps =
     hasIssues = false;
   }
   if (hasIssues) {
+    if (fetchError) {
+      // The project has issues but the fetch failed: surface the failure
+      // instead of reporting the project as healthy with zero stuck work.
+      return { projectKey: key, ranked, fallback: null, healthy: false, empty: false, fetchError };
+    }
     // The project exists and is healthy. Report that; do not silently
     // switch to another project.
-    return { projectKey: key, ranked, fallback: null, healthy: true, empty: false };
+    return { projectKey: key, ranked, fallback: null, healthy: true, empty: false, fetchError: null };
   }
   return fallBack(key, 'no-issues');
 }

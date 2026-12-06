@@ -49,6 +49,34 @@ test('requested project has no issues at all: falls back to first project with s
   assert.deepEqual(r.fallback, { from: 'PROJ', to: 'MOBL', name: 'MOBL project', reason: 'no-issues' });
 });
 
+test('requested project fetch fails but it has issues: fetchError surfaced, not healthy', async () => {
+  const deps = depsFor({
+    projects: ['MOBL'],
+    stuckByKey: {},
+    hasIssuesByKey: { MOBL: true },
+    throwFor: ['MOBL'],
+  });
+  const r = await resolveProjectWithStuckWork('MOBL', {}, deps);
+  assert.equal(r.projectKey, 'MOBL');
+  assert.equal(r.ranked.length, 0);
+  assert.equal(r.healthy, false);
+  assert.equal(r.fetchError, 'JQL failed for MOBL');
+  assert.equal(r.fallback, null);
+});
+
+test('requested project fetch fails and it has no issues: falls back', async () => {
+  const deps = depsFor({
+    projects: ['MOBL'],
+    stuckByKey: { MOBL: ['MOBL-1'] },
+    hasIssuesByKey: { MOBL: true },
+    throwFor: ['NOPE'],
+  });
+  const r = await resolveProjectWithStuckWork('NOPE', {}, deps);
+  assert.equal(r.projectKey, 'MOBL');
+  assert.equal(r.fallback.reason, 'no-issues');
+  assert.equal(r.fetchError, null);
+});
+
 test('requested project errors on fetch and has no issues: falls back', async () => {
   const deps = depsFor({
     projects: ['MOBL'],

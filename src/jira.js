@@ -7,6 +7,7 @@
 import api, { route } from '@forge/api';
 import { normalizeIssue, attachLinkedPages, scoreIssue, buildNextStep, DEFAULT_SETTINGS } from './scoring.js';
 import { findFirstProjectWithStuckIssues as findFallbackPure, resolveProjectWithStuckWork as resolvePure } from './project-picker.js';
+import { mapWithConcurrency } from './async-pool.js';
 
 const SEARCH_FIELDS = [
   'summary', 'status', 'assignee', 'reporter', 'updated', 'created',
@@ -113,14 +114,18 @@ export async function fetchStuckIssues(projectKey, settings = DEFAULT_SETTINGS, 
   const jql = `project = ${projectKey} AND statusCategory != Done ORDER BY updated ASC`;
   const rawIssues = await searchIssues(jql, 100, useApp);
   const now = new Date();
-  const scored = [];
-  for (const raw of rawIssues) {
+  // Each issue needs up to 2 Confluence lookups (remote links + CQL search).
+  // Running those one-by-one made a 50+ issue project take 20s+ and risk
+  // the Forge invoke timeout — the dashboard then showed an empty list.
+  // A pool of 8 in flight keeps the load to a few seconds; scoring itself
+  // stays sequential and deterministic.
+  const scored = await mapWithConcurrency(rawIssues, 8, async (raw) => {
     const normalized = normalizeIssue(raw);
     const pages = await getLinkedConfluencePages(normalized.key, { rawLinks: (raw.fields && raw.fields.issuelinks) || [] });
     const withPages = attachLinkedPages(normalized, pages);
     const result = scoreIssue(withPages, now, settings);
-    scored.push({ issue: withPages, result: { ...result, nextStep: buildNextStep(withPages, result) } });
-  }
+    return { issue: withPages, result: { ...result, nextStep: buildNextStep(withPages, result) } };
+  });
   const minScore = settings.minScore ?? DEFAULT_SETTINGS.minScore;
   return scored
     .filter(({ result }) => result.score >= minScore)

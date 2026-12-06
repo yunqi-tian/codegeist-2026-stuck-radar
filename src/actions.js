@@ -40,6 +40,9 @@ export async function listStuckIssues(payload) {
     if (!resolved.projectKey) {
       return { error: 'No project with stuck work was found. Give me a project key, for example MOBL.' };
     }
+    if (resolved.fetchError) {
+      return { error: `Could not load ${resolved.projectKey}: ${resolved.fetchError}` };
+    }
     const result = {
       projectKey: resolved.projectKey,
       stuckCount: ranked.length,

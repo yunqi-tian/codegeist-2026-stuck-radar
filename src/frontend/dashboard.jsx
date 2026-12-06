@@ -1,7 +1,7 @@
 // Stuck Radar — dashboard (jira:projectPage, UI Kit).
 // Ranked stuck list for the project, with filters, counts, digest controls,
 // and settings (Confluence space, score threshold, digest projects).
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import ForgeReconciler, {
   Button,
   DynamicTable,
@@ -12,6 +12,7 @@ import ForgeReconciler, {
   Select,
   Spinner,
   Stack,
+  Strong,
   Text,
   Textfield,
   useProductContext,
@@ -67,12 +68,32 @@ const App = () => {
   const [settingsForm, setSettingsForm] = useState({ spaceKey: '', minScore: '25', projectKeys: '' });
   const [saving, setSaving] = useState(false);
   const [generating, setGenerating] = useState(false);
+  // Loads overlap (context resolves, then the user switches project): only
+  // the latest response may touch state, or a slow earlier load could
+  // overwrite fresh data with an empty result ("0 stuck issues").
+  const loadSeq = useRef(0);
 
   const load = async (key) => {
+    const seq = ++loadSeq.current;
     setLoading(true);
     setError(null);
     try {
       const result = await invoke('getDashboardData', { projectKey: key || '' });
+      if (seq !== loadSeq.current) return;
+      if (result && result.fetchError) {
+        // The fetch itself failed: show the failure, never a zero-count list.
+        if (result.projects) setProjects(result.projects);
+        if (result.settings) {
+          setSettingsForm({
+            spaceKey: result.settings.spaceKey || '',
+            minScore: String(result.settings.minScore ?? 25),
+            projectKeys: (result.settings.projectKeys || []).join(', '),
+          });
+        }
+        setData(null);
+        setError(`Could not load stuck work for ${result.projectKey || key}: ${result.fetchError} — try Refresh.`);
+        return;
+      }
       setData(result);
       if (result && result.projects) setProjects(result.projects);
       if (result && result.fallback) {
@@ -114,7 +135,15 @@ const App = () => {
     try {
       const result = await invoke('generateDigestNow', { projectKey, spaceKey: settingsForm.spaceKey });
       if (result.error) setNotice({ appearance: 'warning', text: result.error });
-      else setNotice({ appearance: 'success', text: `Digest ${result.updated ? 'updated' : 'created'} for ${projectKey}: ${result.stuckCount} stuck issue(s).` });
+      else {
+        if (result.spaceAutoDetected && result.spaceKey) {
+          setSettingsForm((f) => ({ ...f, spaceKey: result.spaceKey }));
+        }
+        const spaceNote = result.spaceAutoDetected
+          ? ` Confluence space ${result.spaceKey} was auto-detected and saved to settings.`
+          : '';
+        setNotice({ appearance: 'success', text: `Digest ${result.updated ? 'updated' : 'created'} for ${projectKey}: ${result.stuckCount} stuck issue(s).${spaceNote}` });
+      }
     } catch (e) {
       setNotice({ appearance: 'error', text: `Digest failed: ${e && e.message ? e.message : e}` });
     } finally {
@@ -212,7 +241,7 @@ const App = () => {
               rows={rows.map((row) => ({
                 key: row.key,
                 cells: [
-                  { key: 'issue', content: <Text><strong>{row.key}</strong> — {row.summary}</Text> },
+                  { key: 'issue', content: <Text><Strong>{row.key}</Strong> — {row.summary}</Text> },
                   { key: 'score', content: <Lozenge appearance={severityAppearance(row.severity)}>{row.score} · {row.severity}</Lozenge> },
                   { key: 'why', content: <Text>{row.reasons.join('; ')}</Text> },
                   { key: 'owner', content: <Text>{row.assignee}</Text> },
@@ -238,6 +267,7 @@ const App = () => {
         value={settingsForm.spaceKey}
         onChange={(e) => setSettingsForm((f) => ({ ...f, spaceKey: e.target.value }))}
       />
+      <Text>Leave it blank to auto-detect: the digest uses the space most linked from this project's pages, or the first space it can write to. The detected space is saved here.</Text>
       <Textfield
         label="Digest projects (comma-separated project keys)"
         placeholder="For example: MOBL, TEAM"
