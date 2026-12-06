@@ -177,9 +177,13 @@ check(/resolveEffectiveDigestSpace/.test(digestBackendSource), 'digest.js resolv
 check(/collectLinkedPages/.test(digestBackendSource), 'digest.js collects linked pages for space resolution');
 check(/spaceKeyChanged/.test(digestBackendSource), 'digest.js reports when the effective space differs from the saved one');
 check(/pickMostStuckProject/.test(readFileSync(path.join(root, 'src', 'project-picker.js'), 'utf8')), 'project-picker.js picks the project with the most stuck work for the unconfigured digest page');
+check(/export async function findMostStuckProject/.test(readFileSync(path.join(root, 'src', 'project-picker.js'), 'utf8')), 'project-picker.js scans every project for the most-stuck winner (findMostStuckProject)');
+check(/findMostStuckProject\(settings,/.test(resolverSource), 'resolvers.js scans all projects for the most-stuck preview (no first-10 slice)');
+check(!/for \(const project of \(projects/.test(resolverSource), 'resolvers.js has no first-10 project slice in the digest preview scan (2026-12-06 re-test: the slice never saw MOBL, past position 10, so ITO at 31 beat MOBL at 50)');
+check(/mapWithConcurrency\(projects,/.test(readFileSync(path.join(root, 'src', 'project-picker.js'), 'utf8')), 'project-picker.js runs the light scan in a concurrency pool so scanning every project stays fast');
 check(/spaceKeySource: 'manual'/.test(resolverSource), 'resolvers.js marks a form-saved space key as manual');
 check(/spaceKeyChanged/.test(resolverSource), 'resolvers.js persists the space when generation corrects it');
-check(/pickMostStuckProject\(counts\)/.test(resolverSource), 'resolvers.js picks the most-stuck project for the unconfigured digest preview');
+check(/findMostStuckProject\(settings,/.test(resolverSource), 'resolvers.js picks the most-stuck project for the unconfigured digest preview (findMostStuckProject scans every project)');
 check(/resolveEffectiveDigestSpace\(\{/.test(resolverSource), 'resolvers.js resolves the digest space in the preview (Confluence store is separate from the Jira dashboard store)');
 const dashboardSource = readFileSync(path.join(root, 'src', 'frontend', 'dashboard.jsx'), 'utf8');
 check(/in space \$\{result\.spaceKey/.test(dashboardSource), 'frontend/dashboard.jsx names the space in the digest success notice');

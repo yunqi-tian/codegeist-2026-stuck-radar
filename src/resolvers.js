@@ -8,7 +8,7 @@ import { listSpaces } from './confluence.js';
 import { getGraphContextForIssue } from './teamwork-graph.js';
 import { getSettings, saveSettings, getLastDigest, DEFAULT_APP_SETTINGS } from './settings.js';
 import { generateDigestForProject, resolveEffectiveDigestSpace, collectLinkedPages } from './digest.js';
-import { pickMostStuckProject } from './project-picker.js';
+import { findMostStuckProject } from './project-picker.js';
 import { withTimeout } from './async-pool.js';
 
 function serializeRow({ issue, result }) {
@@ -233,33 +233,29 @@ export const handler = makeResolver({
         console.log(`Stuck Radar getDigestPreview: returning ${result.projectKey} (${result.ranked.length} rows), space ${space.spaceKey || 'none'} (via ${space.method})`);
         return result;
       }
-      // No digest project configured: scan with a CHEAP light fetch (one
-      // JQL call per project, no per-issue Confluence lookups), then run
-      // the full fetch once on the winner, so every row shown is
-      // accurate. Scanning with the full fetch could take minutes across
-      // 10 projects and never resolve. The winner is the project with the
+      // No digest project configured: scan EVERY project with a CHEAP light
+      // fetch (one JQL call per project, no per-issue Confluence lookups,
+      // run 8 in flight), then run the full fetch once on the winner, so
+      // every row shown is accurate. The winner is the project with the
       // MOST stuck work, not the first in list order: this page has no
       // project context, and list order is arbitrary — it put a small
       // project first while the site's real stuck project sat further
-      // down (2026-12-06 re-test). The dashboard / Rovo "first project
-      // with stuck work" rule is unchanged.
-      const projects = await listProjects();
-      const counts = [];
-      for (const project of (projects || []).slice(0, 10)) {
-        if (!project || !project.key) continue;
-        try {
-          const light = await fetchStuckIssuesLight(project.key, settings);
-          counts.push({ key: project.key, name: project.name || project.key, count: Array.isArray(light) ? light.length : 0 });
-        } catch {
-          // A project we cannot read is skipped, not fatal.
-        }
-      }
-      const winner = pickMostStuckProject(counts);
+      // down (2026-12-06 re-test). The scan must NOT slice the list to
+      // its first 10: on v3.1.0 that slice never saw MOBL (past position
+      // 10 in the demo site's project order), so the page crowned ITO
+      // (31) over MOBL (50) — `forge logs` showed "most of 10 scanned".
+      // The dashboard / Rovo "first project with stuck work" rule is
+      // unchanged.
+      const scanned = await findMostStuckProject(settings, {
+        listProjects,
+        fetchStuckIssuesLight: (key, s) => fetchStuckIssuesLight(key, s),
+      });
+      const winner = scanned;
       if (!winner) {
         console.log('Stuck Radar getDigestPreview: no project with stuck work found; returning unconfigured');
         return { configured: false, settings, lastDigest, ranked: [] };
       }
-      console.log(`Stuck Radar getDigestPreview: scan winner ${winner.key} (${winner.count} stuck in light scan, most of ${counts.length} scanned); running full fetch`);
+      console.log(`Stuck Radar getDigestPreview: scan winner ${winner.key} (${winner.count} stuck in light scan, most of ${winner.counts.length} scanned: ${winner.counts.map((c) => `${c.key}=${c.count}`).join(', ')}); running full fetch`);
       const ranked = await fetchStuckIssues(winner.key, settings);
       const space = await resolveEffectiveDigestSpace({
         requestedKey: '',

@@ -4,6 +4,8 @@
 // `deps`, so this module is unit-testable in plain Node and shared by the
 // dashboard, the digest page, the Rovo actions, and the weekly trigger's
 // helpers. `src/jira.js` binds the real Jira functions to these signatures.
+
+import { mapWithConcurrency } from './async-pool.js';
 //
 // The problem it solves: there is no default project. The Rovo action
 // examples used to say "for example PROJ", so the agent guessed PROJ — a
@@ -143,4 +145,53 @@ export function pickMostStuckProject(counts) {
     }
   }
   return best;
+}
+
+/**
+ * Scan EVERY listed project with the cheap light fetch and return the one
+ * with the MOST stuck work — the unconfigured Confluence digest page's
+ * default. `deps`: { listProjects, fetchStuckIssuesLight, concurrency? }.
+ * Returns { key, name, count, counts } (counts in list order, one entry
+ * per scanned project) or null when nothing has stuck work or the list
+ * cannot be read. Unreadable projects are skipped, never fatal.
+ *
+ * No first-N slice: the 2026-12-06 re-test on v3.1.0 showed the digest
+ * page picking ITO (31 stuck) over MOBL (50), and `forge logs` proved
+ * the scan only ever saw 10 projects ("scan winner ITO (31 stuck in
+ * light scan, most of 10 scanned)"). MOBL sits past position 10 in the
+ * demo site's project order, so a first-10 slice can never rank it —
+ * and the light count is an upper bound of the full count (the light
+ * fetch skips the linked-page lookup, so every issue keeps the 10
+ * no-spec points; see the scoring test), which means MOBL's light count
+ * was at least 50 and it would have won had it been scanned at all.
+ * The light fetches run in a small pool (8 in flight, the same width
+ * the dashboard uses for per-issue lookups) so scanning every project
+ * still finishes in seconds; the resolver's 15s bound remains the
+ * backstop. The dashboard / Rovo "first project with stuck work" rule
+ * (findFirstProjectWithStuckIssues) is unchanged.
+ */
+export async function findMostStuckProject(settings, deps = {}) {
+  const listProjects = deps.listProjects || (async () => []);
+  const fetchLight = deps.fetchStuckIssuesLight || (async () => []);
+  const concurrency = deps.concurrency || 8;
+  let projects = [];
+  try {
+    projects = (await listProjects()) || [];
+  } catch {
+    return null;
+  }
+  const counts = await mapWithConcurrency(projects, concurrency, async (project) => {
+    if (!project || !project.key) return null;
+    try {
+      const light = await fetchLight(project.key, settings);
+      return { key: project.key, name: project.name || project.key, count: Array.isArray(light) ? light.length : 0 };
+    } catch {
+      // A project we cannot read is skipped, not fatal.
+      return null;
+    }
+  });
+  const scanned = counts.filter(Boolean);
+  const winner = pickMostStuckProject(scanned);
+  if (!winner) return null;
+  return { ...winner, counts: scanned };
 }

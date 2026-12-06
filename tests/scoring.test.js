@@ -101,6 +101,29 @@ describe('scoreIssue', () => {
     assert.deepEqual(r.reasons, []);
   });
 
+  it('light score is an upper bound of the full score: skipping the linked-page lookup can only add the 10 no-spec points', () => {
+    // The digest scan's light fetch scores without any Confluence lookup,
+    // so every issue gets the no-spec points; the full fetch removes them
+    // for issues that do have a linked page. Every other component is
+    // identical, so light >= full per issue — the bound the "most stuck"
+    // ranking relies on (2026-12-06 re-test: MOBL full = 50, so its light
+    // count could not have been below 50 — yet the scan crowned ITO at
+    // 31, which proved MOBL was never scanned at all).
+    const stale = rawIssue({ updated: daysAgo(20) });
+    const light = scoreIssue(normalizeIssue(stale), NOW);
+    const full = scoreIssue(
+      attachLinkedPages(normalizeIssue(stale), [
+        { title: 'Spec', url: 'https://example.atlassian.net/wiki/pages/1', source: 'linked' },
+      ]),
+      NOW,
+    );
+    assert.equal(light.score, full.score + 10);
+    assert.ok(light.score >= full.score);
+    const noPageLight = scoreIssue(normalizeIssue(stale), NOW);
+    const noPageFull = scoreIssue(attachLinkedPages(normalizeIssue(stale), []), NOW);
+    assert.equal(noPageLight.score, noPageFull.score);
+  });
+
   it('ramps staleness from the minimum to the full threshold', () => {
     const atMin = scoreIssue(normalizeIssue(rawIssue({ updated: daysAgo(3) })), NOW);
     const atFull = scoreIssue(normalizeIssue(rawIssue({ updated: daysAgo(14) })), NOW);

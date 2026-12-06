@@ -4,7 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findFirstProjectWithStuckIssues, resolveProjectWithStuckWork, pickMostStuckProject } from '../src/project-picker.js';
+import { findFirstProjectWithStuckIssues, resolveProjectWithStuckWork, pickMostStuckProject, findMostStuckProject } from '../src/project-picker.js';
 
 const ranked = (keys) => keys.map((key) => ({ issue: { key }, result: { score: 80 } }));
 
@@ -159,4 +159,64 @@ test('pickMostStuckProject keeps the earliest entry on a tie and returns null wh
   assert.equal(pickMostStuckProject([{ key: 'TD', name: 'Tally Dev', count: 0 }]), null);
   assert.equal(pickMostStuckProject([]), null);
   assert.equal(pickMostStuckProject(null), null);
+});
+
+// findMostStuckProject — the unconfigured digest page's scan (2026-12-06
+// re-test on v3.1.0: the page showed ITO (31 stuck) instead of MOBL (50),
+// even though the light scan is an upper bound of the full fetch — so the
+// scan must never have seen MOBL at all. `forge logs` proved it: "scan
+// winner ITO (31 stuck in light scan, most of 10 scanned)". The old scan
+// sliced the project list to its first 10 entries, and MOBL sits past
+// position 10 in the demo site's project order. The scan must therefore
+// cover EVERY listed project, not an arbitrary first-N slice.
+
+function lightDepsFor({ projects, lightByKey = {}, throwFor = [] }) {
+  const seen = [];
+  return {
+    seen,
+    deps: {
+      listProjects: async () => projects.map((key) => ({ key, name: `${key} project` })),
+      fetchStuckIssuesLight: async (key) => {
+        seen.push(key);
+        if (throwFor.includes(key)) throw new Error(`JQL failed for ${key}`);
+        return ranked(lightByKey[key] || []);
+      },
+    },
+  };
+}
+
+test('findMostStuckProject scans past the first 10 projects: MOBL (11th, 50) beats ITO (2nd, 31)', async () => {
+  const projects = ['CLSD', 'ITO', 'AAA', 'BBB', 'CCC', 'DDD', 'EEE', 'FFF', 'GGG', 'HHH', 'MOBL', 'TD'];
+  const { seen, deps } = lightDepsFor({
+    projects,
+    lightByKey: { ITO: Array.from({ length: 31 }, (_, i) => `ITO-${i + 1}`), MOBL: Array.from({ length: 50 }, (_, i) => `MOBL-${i + 1}`) },
+  });
+  const winner = await findMostStuckProject({}, deps);
+  assert.equal(winner.key, 'MOBL');
+  assert.equal(winner.count, 50);
+  // Every listed project was scanned — no first-N slice may hide a later one.
+  assert.deepEqual(seen.sort(), [...projects].sort());
+});
+
+test('findMostStuckProject keeps the earliest entry on a tie, skips unreadable projects, and returns null when nothing is stuck', async () => {
+  const tie = await findMostStuckProject({}, lightDepsFor({
+    projects: ['AAA', 'BBB'],
+    lightByKey: { AAA: ['AAA-1', 'AAA-2'], BBB: ['BBB-1', 'BBB-2'] },
+  }).deps);
+  assert.equal(tie.key, 'AAA');
+  assert.equal(tie.count, 2);
+  const skipped = await findMostStuckProject({}, lightDepsFor({
+    projects: ['BAD', 'MOBL'],
+    lightByKey: { MOBL: ['MOBL-1'] },
+    throwFor: ['BAD'],
+  }).deps);
+  assert.equal(skipped.key, 'MOBL');
+  assert.equal(skipped.count, 1);
+  const none = await findMostStuckProject({}, lightDepsFor({ projects: ['TD'], lightByKey: {} }).deps);
+  assert.equal(none, null);
+  const noList = await findMostStuckProject({}, {
+    listProjects: async () => { throw new Error('no permission'); },
+    fetchStuckIssuesLight: async () => [],
+  });
+  assert.equal(noList, null);
 });
