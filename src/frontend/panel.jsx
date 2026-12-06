@@ -125,7 +125,7 @@ const App = () => {
       ) : (
         <Stack space="space.050">
           {data.blockers.map((b) => (
-            <Text key={b.key}>• {b.key} — {b.summary} ({b.status}){b.assignee ? ` · Owner: ${b.assignee}` : ' · Unassigned'}</Text>
+            <Text key={b.key}>• {b.key} — {b.summary} ({b.status}){b.assignee ? ` · Owner: ${b.assignee}` : (b.assigneeKnown ? ' · Unassigned' : '')}</Text>
           ))}
         </Stack>
       )}

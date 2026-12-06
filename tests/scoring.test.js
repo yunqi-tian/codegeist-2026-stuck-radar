@@ -7,6 +7,7 @@ import {
   daysBetween,
   normalizeIssue,
   attachLinkedPages,
+  applyBlockerAssignees,
   scoreIssue,
   severityOf,
   rankIssues,
@@ -251,5 +252,69 @@ describe('buildNextStep', () => {
   it('says the issue looks fine when nothing is wrong', () => {
     const n = attachLinkedPages(normalizeIssue(rawIssue({ updated: daysAgo(1) })), [{ title: 's', url: 'u' }]);
     assert.match(buildNextStep(n, scoreIssue(n, NOW)), /looks fine/);
+  });
+});
+
+describe('blocker assignee accuracy', () => {
+  // 2026-12-06 re-test: MOBL-2's suggestion said "Chase MOBL-12 — …
+  // It has no assignee." while MOBL-12's assignee is Alana Grant. Jira
+  // search does not expand a linked issue's assignee, so an absent
+  // assignee in the link fields means "unknown", never "unassigned".
+  function blockedIssue(blockerFields) {
+    return normalizeIssue(rawIssue({
+      assignee: { accountId: 'abc', displayName: 'Ada', active: true },
+      updated: daysAgo(30),
+      issuelinks: [{
+        type: { name: 'Blocks', inward: 'is blocked by', outward: 'blocks' },
+        inwardIssue: { key: 'MOBL-12', fields: { summary: 'API outage', status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } }, ...blockerFields } },
+      }],
+    }));
+  }
+
+  it('marks the blocker assignee unknown when Jira search did not expand it', () => {
+    const n = blockedIssue({});
+    assert.equal(n.blockers[0].assignee, null);
+    assert.equal(n.blockers[0].assigneeKnown, false);
+  });
+
+  it('marks the blocker assignee known when the field was present', () => {
+    const n = blockedIssue({ assignee: { displayName: 'Alana Grant' } });
+    assert.equal(n.blockers[0].assignee, 'Alana Grant');
+    assert.equal(n.blockers[0].assigneeKnown, true);
+    const unassigned = blockedIssue({ assignee: null });
+    assert.equal(unassigned.blockers[0].assignee, null);
+    assert.equal(unassigned.blockers[0].assigneeKnown, true);
+  });
+
+  it('names the blocker owner after the batched lookup fills it in', () => {
+    const n = blockedIssue({});
+    applyBlockerAssignees([n], { 'MOBL-12': { assignee: 'Alana Grant', status: 'In Progress' } });
+    assert.equal(n.blockers[0].assignee, 'Alana Grant');
+    assert.equal(n.blockers[0].assigneeKnown, true);
+    const step = buildNextStep(n, scoreIssue(n, NOW));
+    assert.match(step, /Chase MOBL-12/);
+    assert.match(step, /Owner: Alana Grant/);
+    assert.doesNotMatch(step, /no assignee/);
+  });
+
+  it('never claims "no assignee" for a blocker whose owner was not fetched', () => {
+    const n = blockedIssue({});
+    const step = buildNextStep(n, scoreIssue(n, NOW));
+    assert.match(step, /Chase MOBL-12/);
+    assert.doesNotMatch(step, /no assignee/);
+    assert.doesNotMatch(step, /Owner:/);
+  });
+
+  it('says "no assignee" only when the blocker is confirmed unassigned', () => {
+    const n = blockedIssue({ assignee: null });
+    const step = buildNextStep(n, scoreIssue(n, NOW));
+    assert.match(step, /It has no assignee\./);
+  });
+
+  it('applyBlockerAssignees leaves blockers it did not find untouched', () => {
+    const n = blockedIssue({});
+    applyBlockerAssignees([n], { 'OTHER-1': { assignee: 'Someone', status: 'To Do' } });
+    assert.equal(n.blockers[0].assignee, null);
+    assert.equal(n.blockers[0].assigneeKnown, false);
   });
 });

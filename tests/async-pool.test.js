@@ -2,7 +2,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mapWithConcurrency } from '../src/async-pool.js';
+import { mapWithConcurrency, withTimeout } from '../src/async-pool.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -39,5 +39,23 @@ test('mapWithConcurrency rejects when a worker throws', async () => {
       return n;
     }),
     /boom/,
+  );
+});
+
+test('withTimeout resolves with the value when the promise settles first', async () => {
+  assert.equal(await withTimeout(sleep(5).then(() => 'done'), 100, 'too slow'), 'done');
+});
+
+test('withTimeout rejects with the message when the timer wins', async () => {
+  await assert.rejects(
+    withTimeout(sleep(100).then(() => 'late'), 5, 'Loading took too long'),
+    /Loading took too long/,
+  );
+});
+
+test('withTimeout passes through the promise rejection when it settles first', async () => {
+  await assert.rejects(
+    withTimeout(Promise.reject(new Error('inner boom')), 100, 'too slow'),
+    /inner boom/,
   );
 });

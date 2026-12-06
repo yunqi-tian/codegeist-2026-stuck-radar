@@ -94,7 +94,7 @@ npm install -g @forge/cli
 forge login                       # email + API token from id.atlassian.com
 cd stuck-radar
 npm install
-npm test                          # 27 unit tests for the scoring engine + digest
+npm test                          # 60 unit tests for the scoring engine, digest, space picker, project fallback, async pool
 npm run validate:manifest         # offline manifest + wiring checks
 npm run validate:ui               # bundles the three UI Kit frontends
 npm run validate:backend          # bundles the seven backend modules
@@ -121,9 +121,12 @@ settings**:
 
 - **Confluence space key** — where the weekly digest page is written.
   Leave it blank and the digest auto-detects a space: first the space most
-  linked from the project's stuck issues' Confluence pages, otherwise the
-  first space the app can write to. A detected key is saved here, so the
-  weekly trigger uses it too.
+  linked from the project's stuck issues' Confluence pages, then the space
+  of those pages by content id (classic `viewpage.action` links carry no
+  space key in their URL), otherwise the first space with a usable key the
+  app can see. A detected key is saved here, so the weekly trigger uses
+  it too. If no space can be found, the digest says so plainly instead of
+  failing with a raw Confluence error.
 - **Digest projects** — comma-separated project keys the weekly trigger covers.
   Leave it blank and the trigger covers the first project with stuck work.
 - **Minimum score shown** — dashboard threshold (default 25).

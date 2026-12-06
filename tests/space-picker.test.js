@@ -5,7 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spaceKeyFromPageUrl, mostLinkedSpaceKey } from '../src/space-picker.js';
+import { spaceKeyFromPageUrl, pageIdFromPageUrl, pageIdsFromPages, mostLinkedSpaceKey } from '../src/space-picker.js';
 
 test('spaceKeyFromPageUrl parses /wiki/spaces/<KEY>/ page URLs', () => {
   assert.equal(
@@ -42,4 +42,40 @@ test('mostLinkedSpaceKey returns null when nothing parses', () => {
   assert.equal(mostLinkedSpaceKey([]), null);
   assert.equal(mostLinkedSpaceKey([{ url: 'https://example.com/x' }]), null);
   assert.equal(mostLinkedSpaceKey(null), null);
+});
+
+test('pageIdFromPageUrl reads the classic viewpage.action shape (no space key in URL)', () => {
+  assert.equal(
+    pageIdFromPageUrl('https://one-atlas-cjmk.atlassian.net/wiki/pages/viewpage.action?pageId=123456'),
+    '123456',
+  );
+  assert.equal(pageIdFromPageUrl('/wiki/pages/viewpage.action?pageId=99&foo=bar'), '99');
+});
+
+test('pageIdFromPageUrl reads the numeric id from /wiki/spaces/<KEY>/pages/<id>/ URLs', () => {
+  assert.equal(
+    pageIdFromPageUrl('https://one-atlas-cjmk.atlassian.net/wiki/spaces/MD/pages/123456/Mobile+spec'),
+    '123456',
+  );
+  assert.equal(pageIdFromPageUrl('/wiki/pages/777'), '777');
+});
+
+test('pageIdFromPageUrl returns null when there is no content id', () => {
+  assert.equal(pageIdFromPageUrl('https://example.atlassian.net/wiki/spaces/MD/pages/abc/x'), null);
+  assert.equal(pageIdFromPageUrl('https://example.com/some/page'), null);
+  assert.equal(pageIdFromPageUrl(''), null);
+  assert.equal(pageIdFromPageUrl(null), null);
+});
+
+test('pageIdsFromPages collects ids only from pages whose URL names no space', () => {
+  assert.deepEqual(
+    pageIdsFromPages([
+      { url: 'https://x.atlassian.net/wiki/spaces/MD/pages/111/a' },
+      { url: 'https://x.atlassian.net/wiki/pages/viewpage.action?pageId=222' },
+      { url: 'https://x.atlassian.net/wiki/pages/viewpage.action?pageId=222' },
+      { url: 'https://x.atlassian.net/wiki/pages/viewpage.action?pageId=333' },
+      { url: 'https://example.com/nope' },
+    ]),
+    ['222', '333'],
+  );
 });

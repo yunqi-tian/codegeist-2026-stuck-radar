@@ -1,7 +1,7 @@
 // Stuck Radar — Confluence surfaces (confluence:macro + confluence:globalPage,
 // UI Kit). Shows the latest weekly digest summary and the current top stuck
 // issues for the configured project, with a button to generate a fresh digest.
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import ForgeReconciler, {
   Button,
   DynamicTable,
@@ -29,12 +29,24 @@ const App = () => {
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [generating, setGenerating] = useState(false);
+  // Loads overlap (StrictMode mounts twice; the user can retry) and the
+  // invoke itself can hang: only the latest load may touch state, and a
+  // load that has not answered in 25s shows a real error instead of
+  // spinning forever (2026-12-06 re-test: ~80s spinner, no content,
+  // no error). The resolver also bounds itself to 20s, so the watchdog
+  // here is the second line of defence.
+  const loadSeq = useRef(0);
 
   const load = async () => {
+    const seq = ++loadSeq.current;
     setLoading(true);
     setError(null);
+    const watchdog = new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('load-timeout')), 25000);
+    });
     try {
-      const data = await invoke('getDigestPreview', {});
+      const data = await Promise.race([invoke('getDigestPreview', {}), watchdog]);
+      if (seq !== loadSeq.current) return;
       if (data && data.fetchError) {
         setError(`Could not load the digest for ${data.projectKey || 'this project'}: ${data.fetchError} — try again.`);
         setData(null);
@@ -42,9 +54,14 @@ const App = () => {
         setData(data);
       }
     } catch (e) {
-      setError(`Could not load the digest: ${e && e.message ? e.message : e}`);
+      if (seq !== loadSeq.current) return;
+      if (e && e.message === 'load-timeout') {
+        setError('The digest is taking too long to load (over 25 seconds). The project scan may be slow — try again, or open the Stuck Radar dashboard in Jira and set a digest project.');
+      } else {
+        setError(`Could not load the digest: ${e && e.message ? e.message : e}`);
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   };
 

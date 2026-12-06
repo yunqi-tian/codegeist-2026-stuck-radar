@@ -102,6 +102,40 @@ for (const trigger of manifest.modules.scheduledTrigger || []) {
 const resolverSource = readFileSync(path.join(root, 'src', 'resolvers.js'), 'utf8');
 check(!/new\s+Resolver\s*\(/.test(resolverSource), 'resolvers.js does not construct Resolver from the default import');
 check(/makeResolver\s*\(/.test(resolverSource), 'resolvers.js builds the handler with makeResolver');
+// The digest preview must resolve in bounded time: the 2026-12-06 re-test
+// showed the Confluence global page spinning ~80s with no content and no
+// error while the resolver scanned projects. getDigestPreview races its
+// work against withTimeout (20s) and the frontend races its invoke
+// against a 25s watchdog.
+check(/withTimeout\s*\(/.test(resolverSource), 'resolvers.js bounds getDigestPreview with withTimeout');
+const digestSource = readFileSync(path.join(root, 'src', 'frontend', 'digest.jsx'), 'utf8');
+check(/Promise\.race/.test(digestSource) && /load-timeout/.test(digestSource), 'frontend/digest.jsx races the preview invoke against a load watchdog');
+// The digest page lookup must not use CQL: an empty/invalid space key (or
+// a title CQL cannot parse) turns the whole query into a 400 "Could not
+// parse cql" (2026-12-06 re-test — "Generate digest now" failed twice
+// with exactly that). The direct content endpoint (spaceKey + title
+// params) rejects a bad key with a clear error instead.
+const confluenceSource = readFileSync(path.join(root, 'src', 'confluence.js'), 'utf8');
+check(!/content\/search\?cql/.test(confluenceSource), 'confluence.js does not build a CQL page lookup (uses the direct content endpoint)');
+check(/isValidSpaceKey\(spaceKey\)/.test(confluenceSource), 'confluence.js validates the space key before the page lookup');
+// The digest space auto-detect must understand classic remote-link URLs
+// (`/wiki/pages/viewpage.action?pageId=…` carries no space key) and
+// resolve their space by content id, or detection silently finds nothing
+// even when the project has linked pages.
+const spacePickerSource = readFileSync(path.join(root, 'src', 'space-picker.js'), 'utf8');
+check(/pageIdFromPageUrl/.test(spacePickerSource), 'space-picker.js extracts a page id from viewpage.action URLs');
+check(/getPageSpaceKey/.test(readFileSync(path.join(root, 'src', 'digest.js'), 'utf8')), 'digest.js resolves linked-page spaces by content id');
+// A blocker whose assignee was never fetched must never be reported as
+// unassigned (2026-12-06 re-test: MOBL-12 is assigned to Alana Grant,
+// but the suggestion claimed "It has no assignee."). The claim is only
+// made when assigneeKnown, and the real assignee is fetched in one
+// batched lookup before any next step is built.
+const scoringSource = readFileSync(path.join(root, 'src', 'scoring.js'), 'utf8');
+check(/b\.assigneeKnown \? ' It has no assignee\.'/.test(scoringSource), 'scoring.js claims "no assignee" only when the blocker assignee is known');
+check(/assigneeKnown/.test(scoringSource), 'scoring.js tracks whether a blocker assignee is known');
+const jiraSource = readFileSync(path.join(root, 'src', 'jira.js'), 'utf8');
+check(/enrichBlockerAssignees\(/.test(jiraSource), 'jira.js enriches blocker assignees before building next steps');
+check(/fetchStuckIssuesLight/.test(jiraSource), 'jira.js has a cheap light fetch for the digest project scan');
 // UI Kit has no lowercase HTML tags: `<strong>` (and friends) are unknown
 // components and the whole surface fails at render time with
 // "encountered unknown component strong" (2026-12-06 re-test — dashboard

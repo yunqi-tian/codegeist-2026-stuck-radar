@@ -23,3 +23,19 @@ export async function mapWithConcurrency(items, limit, fn) {
   await Promise.all(workers);
   return results;
 }
+
+/**
+ * Race a promise against a timer: resolves/rejects with the promise when
+ * it settles first, rejects with `message` when the timer wins. The
+ * losing promise keeps running in the background, but the caller gets an
+ * answer in bounded time — a UI invoke must never spin forever because
+ * its resolver is still scanning (2026-12-06 re-test: the digest global
+ * page spun ~80s with no content and no error).
+ */
+export function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message || `Timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}

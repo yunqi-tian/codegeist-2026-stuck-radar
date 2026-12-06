@@ -5,7 +5,7 @@
 // `asApp` is used only by the scheduled digest trigger, which has no user.
 
 import api, { route } from '@forge/api';
-import { normalizeIssue, attachLinkedPages, scoreIssue, buildNextStep, DEFAULT_SETTINGS } from './scoring.js';
+import { normalizeIssue, attachLinkedPages, scoreIssue, buildNextStep, applyBlockerAssignees, DEFAULT_SETTINGS } from './scoring.js';
 import { findFirstProjectWithStuckIssues as findFallbackPure, resolveProjectWithStuckWork as resolvePure } from './project-picker.js';
 import { mapWithConcurrency } from './async-pool.js';
 
@@ -89,24 +89,62 @@ export async function getLinkedConfluencePages(issueKey, normalized) {
   }
 
   // 3. Confluence CQL search for pages mentioning the issue key.
-  try {
-    const cql = `type = page AND text ~ "${issueKey}"`;
-    const res = await api.asUser().requestConfluence(
-      route`/wiki/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=5`,
-    );
-    if (res.ok) {
-      const data = await res.json();
-      const base = (data._links && data._links.base) || '';
-      for (const page of data.results || []) {
-        const webui = (page._links && page._links.webui) || '';
-        add(page.title, webui ? `${base}${webui}` : '', 'mentioned');
+  // Guarded: an empty key would send an empty CQL query, which Confluence
+  // rejects with a 400 ("Could not parse cql").
+  if (issueKey) {
+    try {
+      const cql = `type = page AND text ~ "${issueKey}"`;
+      const res = await api.asUser().requestConfluence(
+        route`/wiki/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=5`,
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const base = (data._links && data._links.base) || '';
+        for (const page of data.results || []) {
+          const webui = (page._links && page._links.webui) || '';
+          add(page.title, webui ? `${base}${webui}` : '', 'mentioned');
+        }
       }
+    } catch {
+      // Confluence search is best-effort.
     }
-  } catch {
-    // Confluence search is best-effort.
   }
 
   return pages.filter((p) => p.url);
+}
+
+/**
+ * Fill in the real assignee of every blocker on the given normalised
+ * issues, with ONE batched JQL call (`key in (...)`) — Jira search does
+ * not expand the assignee of a linked issue, so without this the panel,
+ * the next step, Rovo and the digest all report blockers as unassigned
+ * when they are not (2026-12-06 re-test: MOBL-12 is assigned to Alana
+ * Grant). Never throws: on any failure the issues are left as-is and the
+ * next step simply makes no assignee claim (see buildNextStep).
+ */
+export async function enrichBlockerAssignees(issues, useApp = false) {
+  const keys = [...new Set(
+    (issues || [])
+      .flatMap((issue) => [...(issue.blockers || []), ...(issue.blockedByResolved || [])])
+      .map((b) => b && b.key)
+      .filter(Boolean),
+  )];
+  if (keys.length === 0) return issues;
+  try {
+    const found = await searchIssues(`key in (${keys.join(', ')})`, keys.length, useApp);
+    const byKey = {};
+    for (const raw of found) {
+      const fields = raw.fields || {};
+      byKey[raw.key] = {
+        assignee: fields.assignee ? fields.assignee.displayName || null : null,
+        status: (fields.status && fields.status.name) || '',
+      };
+    }
+    applyBlockerAssignees(issues, byKey);
+  } catch {
+    // Enrichment is best-effort; the load must not fail over it.
+  }
+  return issues;
 }
 
 /** Fetch, score, and rank the stuck issues of one project. */
@@ -124,10 +162,42 @@ export async function fetchStuckIssues(projectKey, settings = DEFAULT_SETTINGS, 
     const pages = await getLinkedConfluencePages(normalized.key, { rawLinks: (raw.fields && raw.fields.issuelinks) || [] });
     const withPages = attachLinkedPages(normalized, pages);
     const result = scoreIssue(withPages, now, settings);
-    return { issue: withPages, result: { ...result, nextStep: buildNextStep(withPages, result) } };
+    return { issue: withPages, result };
   });
+  // Blockers' real assignees come from one batched lookup, BEFORE any
+  // next step is built — otherwise "Chase X … It has no assignee." is
+  // wrong for assigned blockers.
+  await enrichBlockerAssignees(scored.map((s) => s.issue), useApp);
   const minScore = settings.minScore ?? DEFAULT_SETTINGS.minScore;
   return scored
+    .map(({ issue, result }) => ({ issue, result: { ...result, nextStep: buildNextStep(issue, result) } }))
+    .filter(({ result }) => result.score >= minScore)
+    .sort((a, b) => b.result.score - a.result.score || b.result.daysStale - a.result.daysStale);
+}
+
+/**
+ * Cheap stuck-work check for one project: same JQL + scoring as
+ * fetchStuckIssues, but WITHOUT the per-issue Confluence lookups (no
+ * linked pages, so the no-spec 10 points apply to every row — scores
+ * here are an upper bound, used only to decide "does this project have
+ * stuck work?" while scanning). One Jira call per project, so the
+ * digest page can scan up to 10 projects in seconds instead of timing
+ * out on the full fetch. The winning project is always re-fetched with
+ * fetchStuckIssues afterwards, so every row the user sees is accurate.
+ * `rawLinks` is stashed on each issue so a later enrichment can reuse it.
+ */
+export async function fetchStuckIssuesLight(projectKey, settings = DEFAULT_SETTINGS, useApp = false) {
+  const jql = `project = ${projectKey} AND statusCategory != Done ORDER BY updated ASC`;
+  const rawIssues = await searchIssues(jql, 100, useApp);
+  const now = new Date();
+  const minScore = settings.minScore ?? DEFAULT_SETTINGS.minScore;
+  return rawIssues
+    .map((raw) => {
+      const normalized = normalizeIssue(raw);
+      normalized.rawLinks = (raw.fields && raw.fields.issuelinks) || [];
+      const result = scoreIssue(normalized, now, settings);
+      return { issue: normalized, result: { ...result, nextStep: buildNextStep(normalized, result) } };
+    })
     .filter(({ result }) => result.score >= minScore)
     .sort((a, b) => b.result.score - a.result.score || b.result.daysStale - a.result.daysStale);
 }
@@ -171,6 +241,10 @@ export async function fetchIssueAnalysis(issueKey, settings = DEFAULT_SETTINGS) 
   const pages = await getLinkedConfluencePages(issueKey, { rawLinks: (raw.fields && raw.fields.issuelinks) || [] });
   const withPages = attachLinkedPages(normalized, pages);
   const result = scoreIssue(withPages, new Date(), settings);
+  // Real blocker assignees before the next step is built (see
+  // enrichBlockerAssignees): the panel, the comment text and the Rovo
+  // actions all share this next step.
+  await enrichBlockerAssignees([withPages]);
   return {
     issue: withPages,
     result: { ...result, nextStep: buildNextStep(withPages, result) },

@@ -16,7 +16,40 @@ export function spaceKeyFromPageUrl(url) {
   if (m) return m[1].toUpperCase();
   m = url.match(/\/display\/([A-Za-z0-9]+)(?:\/|$)/);
   if (m) return m[1].toUpperCase();
+  // Newer short form: /spaces/<KEY>/pages/…
+  m = url.match(/\/spaces\/([A-Za-z0-9]+)(?:\/|$)/);
+  if (m) return m[1].toUpperCase();
   return null;
+}
+
+/**
+ * The numeric Confluence content id of a linked page, or null.
+ * The classic remote-link shape `/wiki/pages/viewpage.action?pageId=123`
+ * carries NO space key, so the space cannot be read off the URL — but
+ * the page id lets the caller ask Confluence which space the page lives
+ * in (see getPageSpaceKey). Also understood:
+ * `/wiki/spaces/<KEY>/pages/<id>/…` and `/wiki/pages/<id>`.
+ */
+export function pageIdFromPageUrl(url) {
+  if (!url || typeof url !== 'string') return null;
+  let m = url.match(/[?&]pageId=(\d+)(?:[&#]|$)/);
+  if (m) return m[1];
+  m = url.match(/\/wiki\/spaces\/[A-Za-z0-9]+\/pages\/(\d+)(?:\/|$)/);
+  if (m) return m[1];
+  m = url.match(/\/wiki\/pages\/(\d+)(?:\/|$|[?#])/);
+  if (m) return m[1];
+  return null;
+}
+
+/** Unique numeric page ids from pages whose URL names no space key. */
+export function pageIdsFromPages(pages) {
+  const ids = new Set();
+  for (const page of pages || []) {
+    if (spaceKeyFromPageUrl(page && page.url)) continue;
+    const id = pageIdFromPageUrl(page && page.url);
+    if (id) ids.add(id);
+  }
+  return [...ids];
 }
 
 /** The space key appearing most often in a list of linked pages (or null). */

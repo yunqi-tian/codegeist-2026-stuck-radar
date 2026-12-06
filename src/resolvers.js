@@ -3,11 +3,12 @@
 // so every row is permission-filtered for the person looking at it.
 
 import { makeResolver } from '@forge/resolver';
-import { fetchIssueAnalysis, postComment, listProjects, resolveProjectWithStuckWork } from './jira.js';
+import { fetchIssueAnalysis, postComment, listProjects, fetchStuckIssues, fetchStuckIssuesLight, resolveProjectWithStuckWork } from './jira.js';
 import { listSpaces } from './confluence.js';
 import { getGraphContextForIssue } from './teamwork-graph.js';
 import { getSettings, saveSettings, getLastDigest } from './settings.js';
 import { generateDigestForProject } from './digest.js';
+import { withTimeout } from './async-pool.js';
 
 function serializeRow({ issue, result }) {
   return {
@@ -172,25 +173,68 @@ export const handler = makeResolver({
     const settings = await getSettings();
     const lastDigest = await getLastDigest();
     const requestedKey = (settings.projectKeys && settings.projectKeys[0]) || null;
-    const resolved = await resolveProjectWithStuckWork(requestedKey, settings);
-    if (!resolved.projectKey) {
-      return { configured: false, settings, lastDigest, ranked: [] };
+    // The whole preview resolves in bounded time: a slow project scan
+    // used to leave the digest global page spinning forever (~80s, no
+    // content, no error — 2026-12-06 re-test). 20s is inside the UI
+    // invoke budget, so a timeout returns a real error state instead.
+    const work = (async () => {
+      if (requestedKey) {
+        const resolved = await resolveProjectWithStuckWork(requestedKey, settings);
+        if (!resolved.projectKey) {
+          return { configured: false, settings, lastDigest, ranked: [] };
+        }
+        const result = {
+          configured: true,
+          projectKey: resolved.projectKey,
+          settings,
+          lastDigest,
+          ranked: resolved.ranked.slice(0, 10).map(serializeRow),
+          fetchError: resolved.fetchError || null,
+        };
+        if (resolved.fallback) {
+          result.fallback = resolved.fallback;
+          result.fallbackNote = `${requestedKey} has no issues, so this digest shows ${resolved.projectKey} (${resolved.fallback.name}), the first project with stuck work.`;
+        }
+        return result;
+      }
+      // No digest project configured: find the default project with a
+      // CHEAP scan (one JQL call per project, no per-issue Confluence
+      // lookups), then run the full fetch once on the winner, so every
+      // row shown is accurate. Scanning with the full fetch could take
+      // minutes across 10 projects and never resolve.
+      const projects = await listProjects();
+      let winner = null;
+      for (const project of (projects || []).slice(0, 10)) {
+        if (!project || !project.key) continue;
+        try {
+          const light = await fetchStuckIssuesLight(project.key, settings);
+          if (Array.isArray(light) && light.length > 0) {
+            winner = { key: project.key, name: project.name || project.key };
+            break;
+          }
+        } catch {
+          // A project we cannot read is skipped, not fatal.
+        }
+      }
+      if (!winner) {
+        return { configured: false, settings, lastDigest, ranked: [] };
+      }
+      const ranked = await fetchStuckIssues(winner.key, settings);
+      return {
+        configured: true,
+        projectKey: winner.key,
+        settings,
+        lastDigest,
+        ranked: ranked.slice(0, 10).map(serializeRow),
+        fetchError: null,
+        fallback: { from: null, to: winner.key, name: winner.name, reason: 'no-key-given' },
+        fallbackNote: `No digest project is configured, so this digest shows ${winner.key} (${winner.name}), the first project with stuck work.`,
+      };
+    })();
+    try {
+      return await withTimeout(work, 20000, 'Loading the digest took too long (over 20 seconds) while scanning projects for stuck work. Try again, or open the Stuck Radar dashboard in Jira and set a digest project.');
+    } catch (e) {
+      return { configured: false, settings, lastDigest, ranked: [], fetchError: String((e && e.message) || e) };
     }
-    const ranked = resolved.ranked;
-    const result = {
-      configured: true,
-      projectKey: resolved.projectKey,
-      settings,
-      lastDigest,
-      ranked: ranked.slice(0, 10).map(serializeRow),
-      fetchError: resolved.fetchError || null,
-    };
-    if (resolved.fallback) {
-      result.fallback = resolved.fallback;
-      result.fallbackNote = requestedKey
-        ? `${requestedKey} has no issues, so this digest shows ${resolved.projectKey} (${resolved.fallback.name}), the first project with stuck work.`
-        : `No digest project is configured, so this digest shows ${resolved.projectKey} (${resolved.fallback.name}), the first project with stuck work.`;
-    }
-    return result;
 },
 });

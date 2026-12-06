@@ -61,12 +61,23 @@ export function normalizeIssue(raw) {
   for (const link of links) {
     if (isBlockerLink(link)) {
       const b = link.inwardIssue;
+      // Jira search does NOT expand the assignee of a linked issue: the
+      // `fields` object of an inward/outward issue usually carries only
+      // summary/status/type/priority. So an absent `assignee` property
+      // means "unknown", not "unassigned" — claiming "no assignee" from
+      // it is wrong (2026-12-06 re-test: MOBL-12's assignee is Alana
+      // Grant, but the panel claimed it had none). `assigneeKnown` is
+      // true only when the field was actually present; jira.js fills the
+      // real assignee in with a batched lookup before any next step is
+      // built (see applyBlockerAssignees / enrichBlockerAssignees).
+      const fields = b.fields || {};
       const entry = {
         key: b.key,
         summary: (b.fields && b.fields.summary) || '',
         status: (b.fields && b.fields.status && b.fields.status.name) || 'Unknown',
         statusCategory: (b.fields && b.fields.status && b.fields.status.statusCategory && b.fields.status.statusCategory.key) || '',
         assignee: (b.fields && b.fields.assignee && b.fields.assignee.displayName) || null,
+        assigneeKnown: 'assignee' in fields,
       };
       if (isDoneStatus(entry.status, entry.statusCategory)) blockedByResolved.push(entry);
       else blockers.push(entry);
@@ -110,6 +121,36 @@ export function normalizeIssue(raw) {
 /** Attach Confluence pages found for an issue (direct links and mentions). */
 export function attachLinkedPages(issue, pages) {
   return { ...issue, linkedPages: Array.isArray(pages) ? pages : [] };
+}
+
+/**
+ * Fill in the real assignee (and status) of each blocker from a lookup
+ * keyed by issue key, e.g. `{ 'MOBL-12': { assignee: 'Alana Grant', status: 'In Progress' } }`.
+ * Pure: `issues` are normalised issues (mutated in place — they are owned
+ * by the caller), `fetchedByKey` is the batched lookup result. A blocker
+ * that was found gets `assigneeKnown: true` (assignee null then means
+ * genuinely unassigned); one that was not found keeps whatever
+ * `normalizeIssue` recorded, so no false "no assignee" claim is ever made.
+ */
+export function applyBlockerAssignees(issues, fetchedByKey) {
+  const byKey = fetchedByKey || {};
+  for (const issue of issues || []) {
+    for (const b of (issue && issue.blockers) || []) {
+      const found = byKey[b.key];
+      if (!found) continue;
+      if (found.assignee !== undefined) b.assignee = found.assignee || null;
+      if (found.status) b.status = found.status;
+      b.assigneeKnown = true;
+    }
+    for (const b of (issue && issue.blockedByResolved) || []) {
+      const found = byKey[b.key];
+      if (!found) continue;
+      if (found.assignee !== undefined) b.assignee = found.assignee || null;
+      if (found.status) b.status = found.status;
+      b.assigneeKnown = true;
+    }
+  }
+  return issues;
 }
 
 export function severityOf(score) {
@@ -242,7 +283,10 @@ export function buildNextStep(issue, result) {
   if (result.flags.blocked && issue.blockers && issue.blockers.length > 0) {
     const b = issue.blockers[0];
     const extra = issue.blockers.length > 1 ? ` (+${issue.blockers.length - 1} more)` : '';
-    const owner = b.assignee ? ` Owner: ${b.assignee}.` : ' It has no assignee.';
+    // Only claim "no assignee" when that is confirmed (assigneeKnown):
+    // a blocker whose assignee was never fetched must not be reported as
+    // unassigned — say nothing about its owner instead.
+    const owner = b.assignee ? ` Owner: ${b.assignee}.` : (b.assigneeKnown ? ' It has no assignee.' : '');
     return `Chase ${b.key}${extra} — it has blocked ${key} and is still ${b.status}.${owner}`;
   }
   if (result.flags.orphaned) {

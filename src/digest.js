@@ -15,36 +15,82 @@
 // it and show it in the UI.
 
 import { fetchStuckIssues, resolveProjectWithStuckWork } from './jira.js';
-import { createOrUpdateDigestPage, listSpaces } from './confluence.js';
+import { createOrUpdateDigestPage, listSpaces, getPageSpaceKey, isValidSpaceKey } from './confluence.js';
 import { buildDigest } from './digest-content.js';
 import { getSettings, saveSettings, setLastDigest } from './settings.js';
-import { mostLinkedSpaceKey } from './space-picker.js';
+import { mostLinkedSpaceKey, pageIdsFromPages } from './space-picker.js';
+import { mapWithConcurrency } from './async-pool.js';
+
+/**
+ * Resolve the Confluence space for a digest, generically (nothing
+ * hardcodes any site's space):
+ *   1. the space most linked from the project's stuck issues' Confluence
+ *      pages (their page URLs carry the space key);
+ *   2. the space of those pages by content id — classic remote-link
+ *      URLs (`/wiki/pages/viewpage.action?pageId=…`) carry no space key,
+ *      so the space is asked of Confluence per page id;
+ *   3. otherwise the first space with a usable key the app can see
+ *      (personal spaces, `~…`, are skipped: they are not valid digest
+ *      targets and break CQL lookups).
+ * Returns { spaceKey, method } with method 'linked' | 'page-id' |
+ * 'first-space' | null. Never returns an empty or invalid key.
+ */
+export async function resolveDigestSpace(pages, useApp = false) {
+  const linked = mostLinkedSpaceKey(pages);
+  if (linked) return { spaceKey: linked, method: 'linked' };
+  const pageIds = pageIdsFromPages(pages);
+  if (pageIds.length > 0) {
+    const counts = new Map();
+    await mapWithConcurrency(pageIds, 4, async (id) => {
+      const key = await getPageSpaceKey(id, useApp);
+      if (key) counts.set(key, (counts.get(key) || 0) + 1);
+    });
+    let best = null;
+    let bestCount = 0;
+    for (const [key, count] of counts) {
+      if (count > bestCount) {
+        best = key;
+        bestCount = count;
+      }
+    }
+    if (best) return { spaceKey: best, method: 'page-id' };
+  }
+  try {
+    const spaces = await listSpaces(useApp);
+    const first = (spaces || []).find((s) => isValidSpaceKey(s.key));
+    if (first) return { spaceKey: first.key, method: 'first-space' };
+  } catch {
+    // No space readable — the caller reports it clearly below.
+  }
+  return { spaceKey: null, method: null };
+}
 
 export async function generateDigestForProject(projectKey, spaceKey, settings) {
   const ranked = await fetchStuckIssues(projectKey, settings, true);
   let resolvedSpaceKey = String(spaceKey || '').trim().toUpperCase();
   let spaceAutoDetected = false;
-  if (!resolvedSpaceKey) {
+  let detectMethod = 'settings';
+  if (!resolvedSpaceKey || !isValidSpaceKey(resolvedSpaceKey)) {
     const pages = [];
     for (const { issue } of ranked) {
       for (const page of issue.linkedPages || []) pages.push(page);
     }
-    resolvedSpaceKey = mostLinkedSpaceKey(pages);
-    if (!resolvedSpaceKey) {
-      try {
-        const spaces = await listSpaces(true);
-        if (spaces && spaces.length > 0) resolvedSpaceKey = spaces[0].key;
-      } catch {
-        // No space readable — the error below explains it.
-      }
-    }
+    const resolved = await resolveDigestSpace(pages, true);
+    resolvedSpaceKey = resolved.spaceKey;
+    detectMethod = resolved.method || 'none';
     spaceAutoDetected = Boolean(resolvedSpaceKey);
   }
   if (!resolvedSpaceKey) {
+    const linkedCount = ranked.reduce((n, { issue }) => n + (issue.linkedPages || []).length, 0);
     throw new Error(
-      'No Confluence space could be found for the digest. Set a space key in the Stuck Radar dashboard settings.',
+      `No Confluence space could be found for the ${projectKey} digest: ` +
+        `${linkedCount} linked Confluence page(s) on its stuck issues named no space ` +
+        `(their URLs carry no space key and their pages could not be resolved), ` +
+        'and no usable space is visible to the app. ' +
+        'Set a space key in the Stuck Radar dashboard settings, or link a Confluence page from one of the project’s issues.',
     );
   }
+  console.log(`Stuck Radar digest for ${projectKey}: space ${resolvedSpaceKey} (detected via ${detectMethod}).`);
   const generatedAt = new Date().toISOString();
   const digest = buildDigest({ projectKey, generatedAt, ranked, minScore: settings.minScore });
   const page = await createOrUpdateDigestPage(resolvedSpaceKey, digest.title, digest.storageBody, true);
